@@ -4647,6 +4647,31 @@ pub async fn run_review_with_ai(
                         vars.push(("ANTHROPIC_MODEL", model.clone()));
                     }
                 }
+                if let Some(api_key) = &prefs.anthropic_api_key {
+                    if !api_key.is_empty() {
+                        vars.push(("ANTHROPIC_API_KEY", api_key.clone()));
+                    }
+                }
+                if let Some(haiku_model) = &prefs.anthropic_default_haiku_model {
+                    if !haiku_model.is_empty() {
+                        vars.push(("ANTHROPIC_DEFAULT_HAIKU_MODEL", haiku_model.clone()));
+                    }
+                }
+                if let Some(opus_model) = &prefs.anthropic_default_opus_model {
+                    if !opus_model.is_empty() {
+                        vars.push(("ANTHROPIC_DEFAULT_OPUS_MODEL", opus_model.clone()));
+                    }
+                }
+                if let Some(sonnet_model) = &prefs.anthropic_default_sonnet_model {
+                    if !sonnet_model.is_empty() {
+                        vars.push(("ANTHROPIC_DEFAULT_SONNET_MODEL", sonnet_model.clone()));
+                    }
+                }
+                if let Some(subagent_model) = &prefs.claude_code_subagent_model {
+                    if !subagent_model.is_empty() {
+                        vars.push(("CLAUDE_CODE_SUBAGENT_MODEL", subagent_model.clone()));
+                    }
+                }
             }
             vars
         }

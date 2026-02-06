@@ -3114,7 +3114,7 @@ pub async fn generate_session_digest(
     // Build digest prompt
     let prompt = SESSION_DIGEST_PROMPT.replace("{conversation}", &conversation_history);
 
-    // Prepare OpenRouter env vars
+    // Prepare custom API env vars
     let mut env_vars = Vec::new();
     if prefs.custom_api_enabled {
         if let Some(key) = &prefs.anthropic_auth_token {
@@ -3130,6 +3130,31 @@ pub async fn generate_session_digest(
         if let Some(model) = &prefs.anthropic_model {
             if !model.is_empty() {
                 env_vars.push(("ANTHROPIC_MODEL", model.as_str()));
+            }
+        }
+        if let Some(api_key) = &prefs.anthropic_api_key {
+            if !api_key.is_empty() {
+                env_vars.push(("ANTHROPIC_API_KEY", api_key.as_str()));
+            }
+        }
+        if let Some(haiku_model) = &prefs.anthropic_default_haiku_model {
+            if !haiku_model.is_empty() {
+                env_vars.push(("ANTHROPIC_DEFAULT_HAIKU_MODEL", haiku_model.as_str()));
+            }
+        }
+        if let Some(opus_model) = &prefs.anthropic_default_opus_model {
+            if !opus_model.is_empty() {
+                env_vars.push(("ANTHROPIC_DEFAULT_OPUS_MODEL", opus_model.as_str()));
+            }
+        }
+        if let Some(sonnet_model) = &prefs.anthropic_default_sonnet_model {
+            if !sonnet_model.is_empty() {
+                env_vars.push(("ANTHROPIC_DEFAULT_SONNET_MODEL", sonnet_model.as_str()));
+            }
+        }
+        if let Some(subagent_model) = &prefs.claude_code_subagent_model {
+            if !subagent_model.is_empty() {
+                env_vars.push(("CLAUDE_CODE_SUBAGENT_MODEL", subagent_model.as_str()));
             }
         }
     }
