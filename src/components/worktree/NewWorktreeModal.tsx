@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { getModifierSymbol } from '@/lib/platform'
+import { invoke } from '@/lib/transport'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   GitBranch,
@@ -13,6 +14,9 @@ import {
   Wand2,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { isGhAuthError } from '@/services/github'
+import { useGhLogin } from '@/hooks/useGhLogin'
+import { GhAuthError } from '@/components/shared/GhAuthError'
 import {
   Dialog,
   DialogContent,
@@ -29,10 +33,14 @@ import { useChatStore } from '@/store/chat-store'
 import {
   useGitHubIssues,
   useGitHubPRs,
+  useSearchGitHubIssues,
+  useSearchGitHubPRs,
   filterIssues,
   filterPRs,
+  mergeWithSearchResults,
   githubQueryKeys,
 } from '@/services/github'
+import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import {
   useProjects,
   useWorktrees,
@@ -40,7 +48,12 @@ import {
   useCreateBaseSession,
 } from '@/services/projects'
 import { isBaseSession } from '@/types/projects'
-import type { GitHubIssue, GitHubPullRequest, IssueContext, PullRequestContext } from '@/types/github'
+import type {
+  GitHubIssue,
+  GitHubPullRequest,
+  IssueContext,
+  PullRequestContext,
+} from '@/types/github'
 
 type TabId = 'quick' | 'issues' | 'prs'
 
@@ -58,6 +71,7 @@ const TABS: Tab[] = [
 
 export function NewWorktreeModal() {
   const queryClient = useQueryClient()
+  const { triggerLogin: triggerGhLogin, isGhInstalled } = useGhLogin()
   const { newWorktreeModalOpen, setNewWorktreeModalOpen } = useUIStore()
   const selectedProjectId = useProjectsStore(state => state.selectedProjectId)
 
@@ -84,7 +98,9 @@ export function NewWorktreeModal() {
   const [searchQuery, setSearchQuery] = useState('')
   const [includeClosed, setIncludeClosed] = useState(false)
   const [selectedItemIndex, setSelectedItemIndex] = useState(0)
-  const [creatingFromNumber, setCreatingFromNumber] = useState<number | null>(null)
+  const [creatingFromNumber, setCreatingFromNumber] = useState<number | null>(
+    null
+  )
 
   const searchInputRef = useRef<HTMLInputElement>(null)
 
@@ -108,16 +124,33 @@ export function NewWorktreeModal() {
     refetch: refetchPRs,
   } = useGitHubPRs(selectedProject?.path ?? null, prState)
 
-  // Filter issues locally
-  const filteredIssues = useMemo(
-    () => filterIssues(issues ?? [], searchQuery),
-    [issues, searchQuery]
+  // Debounced search query for GitHub API search
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 300)
+
+  // GitHub search queries (triggered when local filter may miss results)
+  const { data: searchedIssues, isFetching: isSearchingIssues } =
+    useSearchGitHubIssues(selectedProject?.path ?? null, debouncedSearchQuery)
+
+  const { data: searchedPRs, isFetching: isSearchingPRs } = useSearchGitHubPRs(
+    selectedProject?.path ?? null,
+    debouncedSearchQuery
   )
 
-  // Filter PRs locally
+  // Filter issues locally, then merge with remote search results
+  const filteredIssues = useMemo(
+    () =>
+      mergeWithSearchResults(
+        filterIssues(issues ?? [], searchQuery),
+        searchedIssues
+      ),
+    [issues, searchQuery, searchedIssues]
+  )
+
+  // Filter PRs locally, then merge with remote search results
   const filteredPRs = useMemo(
-    () => filterPRs(prs ?? [], searchQuery),
-    [prs, searchQuery]
+    () =>
+      mergeWithSearchResults(filterPRs(prs ?? [], searchQuery), searchedPRs),
+    [prs, searchQuery, searchedPRs]
   )
 
   // Mutations
@@ -126,7 +159,10 @@ export function NewWorktreeModal() {
 
   // Focus search input when switching to issues or prs tab
   useEffect(() => {
-    if ((activeTab === 'issues' || activeTab === 'prs') && newWorktreeModalOpen) {
+    if (
+      (activeTab === 'issues' || activeTab === 'prs') &&
+      newWorktreeModalOpen
+    ) {
       // Small delay to ensure the input is mounted
       const timer = setTimeout(() => {
         searchInputRef.current?.focus()
@@ -223,13 +259,18 @@ export function NewWorktreeModal() {
 
       try {
         // Fetch full issue details including comments
-        const issueDetail = await invoke<GitHubIssue & { comments: { body: string; author: { login: string }; created_at: string }[] }>(
-          'get_github_issue',
-          {
-            projectPath,
-            issueNumber: issue.number,
+        const issueDetail = await invoke<
+          GitHubIssue & {
+            comments: {
+              body: string
+              author: { login: string }
+              created_at: string
+            }[]
           }
-        )
+        >('get_github_issue', {
+          projectPath,
+          issueNumber: issue.number,
+        })
 
         // Create issue context for the worktree
         // Note: Backend expects camelCase for comments (createdAt not created_at)
@@ -274,13 +315,18 @@ export function NewWorktreeModal() {
 
       try {
         // Fetch full issue details including comments
-        const issueDetail = await invoke<GitHubIssue & { comments: { body: string; author: { login: string }; created_at: string }[] }>(
-          'get_github_issue',
-          {
-            projectPath,
-            issueNumber: issue.number,
+        const issueDetail = await invoke<
+          GitHubIssue & {
+            comments: {
+              body: string
+              author: { login: string }
+              created_at: string
+            }[]
           }
-        )
+        >('get_github_issue', {
+          projectPath,
+          issueNumber: issue.number,
+        })
 
         // Create issue context for the worktree
         const issueContext: IssueContext = {
@@ -327,16 +373,24 @@ export function NewWorktreeModal() {
 
       try {
         // Fetch full PR details including comments and reviews
-        const prDetail = await invoke<GitHubPullRequest & {
-          comments: { body: string; author: { login: string }; created_at: string }[]
-          reviews: { body: string; state: string; author: { login: string }; submittedAt?: string }[]
-        }>(
-          'get_github_pr',
-          {
-            projectPath,
-            prNumber: pr.number,
+        const prDetail = await invoke<
+          GitHubPullRequest & {
+            comments: {
+              body: string
+              author: { login: string }
+              created_at: string
+            }[]
+            reviews: {
+              body: string
+              state: string
+              author: { login: string }
+              submittedAt?: string
+            }[]
           }
-        )
+        >('get_github_pr', {
+          projectPath,
+          prNumber: pr.number,
+        })
 
         // Create PR context for the worktree
         const prContext: PullRequestContext = {
@@ -390,16 +444,24 @@ export function NewWorktreeModal() {
 
       try {
         // Fetch full PR details including comments and reviews
-        const prDetail = await invoke<GitHubPullRequest & {
-          comments: { body: string; author: { login: string }; created_at: string }[]
-          reviews: { body: string; state: string; author: { login: string }; submittedAt?: string }[]
-        }>(
-          'get_github_pr',
-          {
-            projectPath,
-            prNumber: pr.number,
+        const prDetail = await invoke<
+          GitHubPullRequest & {
+            comments: {
+              body: string
+              author: { login: string }
+              created_at: string
+            }[]
+            reviews: {
+              body: string
+              state: string
+              author: { login: string }
+              submittedAt?: string
+            }[]
           }
-        )
+        >('get_github_pr', {
+          projectPath,
+          prNumber: pr.number,
+        })
 
         // Create PR context for the worktree
         const prContext: PullRequestContext = {
@@ -448,23 +510,20 @@ export function NewWorktreeModal() {
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       const key = e.key.toLowerCase()
-      const target = e.target as HTMLElement
-      const isInputFocused =
-        target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
 
-      // Tab shortcuts (only when not typing in an input)
-      if (!isInputFocused) {
-        if (key === 'q' && !e.metaKey && !e.ctrlKey) {
+      // Tab shortcuts (Cmd+key, works even when input is focused)
+      if (e.metaKey || e.ctrlKey) {
+        if (key === 'q') {
           e.preventDefault()
           setActiveTab('quick')
           return
         }
-        if (key === 'i' && !e.metaKey && !e.ctrlKey) {
+        if (key === 'i') {
           e.preventDefault()
           setActiveTab('issues')
           return
         }
-        if (key === 'p' && !e.metaKey && !e.ctrlKey) {
+        if (key === 'p') {
           e.preventDefault()
           setActiveTab('prs')
           return
@@ -550,7 +609,7 @@ export function NewWorktreeModal() {
   return (
     <Dialog open={newWorktreeModalOpen} onOpenChange={handleOpenChange}>
       <DialogContent
-        className="!max-w-[calc(100vw-4rem)] !w-[calc(100vw-4rem)] h-[calc(100vh-4rem)] p-0 flex flex-col"
+        className="!w-[90vw] !max-w-[90vw] !h-[85vh] !max-h-[85vh] p-0 flex flex-col overflow-hidden"
         onKeyDown={handleKeyDown}
       >
         <DialogHeader className="px-4 pt-4 pb-2">
@@ -568,14 +627,15 @@ export function NewWorktreeModal() {
               className={cn(
                 'flex-1 px-4 py-2 text-sm font-medium transition-colors',
                 'hover:bg-accent focus:outline-none',
+                'border-b-2',
                 activeTab === tab.id
-                  ? 'border-b-2 border-primary text-foreground'
-                  : 'text-muted-foreground'
+                  ? 'border-primary text-foreground'
+                  : 'border-transparent text-muted-foreground'
               )}
             >
               {tab.label}
               <kbd className="ml-2 text-xs text-muted-foreground bg-muted px-1 py-0.5 rounded">
-                {tab.key}
+                {getModifierSymbol()}+{tab.key}
               </kbd>
             </button>
           ))}
@@ -588,7 +648,9 @@ export function NewWorktreeModal() {
               hasBaseSession={hasBaseSession}
               onCreateWorktree={handleCreateWorktree}
               onBaseSession={handleBaseSession}
-              isCreating={createWorktree.isPending || createBaseSession.isPending}
+              isCreating={
+                createWorktree.isPending || createBaseSession.isPending
+              }
             />
           )}
 
@@ -601,6 +663,7 @@ export function NewWorktreeModal() {
               issues={filteredIssues}
               isLoading={isLoadingIssues}
               isRefetching={isRefetchingIssues}
+              isSearching={isSearchingIssues}
               error={issuesError}
               onRefresh={() => refetchIssues()}
               selectedIndex={selectedItemIndex}
@@ -609,6 +672,8 @@ export function NewWorktreeModal() {
               onInvestigateIssue={handleSelectIssueAndInvestigate}
               creatingFromNumber={creatingFromNumber}
               searchInputRef={searchInputRef}
+              onGhLogin={triggerGhLogin}
+              isGhInstalled={isGhInstalled}
             />
           )}
 
@@ -621,6 +686,7 @@ export function NewWorktreeModal() {
               prs={filteredPRs}
               isLoading={isLoadingPRs}
               isRefetching={isRefetchingPRs}
+              isSearching={isSearchingPRs}
               error={prsError}
               onRefresh={() => refetchPRs()}
               selectedIndex={selectedItemIndex}
@@ -629,6 +695,8 @@ export function NewWorktreeModal() {
               onInvestigatePR={handleSelectPRAndInvestigate}
               creatingFromNumber={creatingFromNumber}
               searchInputRef={searchInputRef}
+              onGhLogin={triggerGhLogin}
+              isGhInstalled={isGhInstalled}
             />
           )}
         </div>
@@ -651,54 +719,58 @@ function QuickActionsTab({
   isCreating,
 }: QuickActionsTabProps) {
   return (
-    <div className="p-4 space-y-2">
-      {/* Base Session button */}
-      <button
-        onClick={onBaseSession}
-        disabled={isCreating}
-        className={cn(
-          'w-full flex items-center justify-between px-4 py-3 rounded-md text-sm transition-colors',
-          'hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring',
-          'border border-border'
-        )}
-      >
-        <div className="flex items-center gap-3">
-          <GitBranch className="h-4 w-4 text-muted-foreground" />
-          <div className="flex flex-col items-start">
-            <span>{hasBaseSession ? 'Switch to Base Session' : 'New Base Session'}</span>
-            <span className="text-xs text-muted-foreground">Work directly on the project folder</span>
-          </div>
-        </div>
-        <kbd className="text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
-          B
-        </kbd>
-      </button>
-
-      {/* New Worktree button */}
-      <button
-        onClick={onCreateWorktree}
-        disabled={isCreating}
-        className={cn(
-          'w-full flex items-center justify-between px-4 py-3 rounded-md text-sm transition-colors',
-          'hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring',
-          'border border-border'
-        )}
-      >
-        <div className="flex items-center gap-3">
-          {isCreating ? (
-            <Loader2 className="h-4 w-4 text-muted-foreground animate-spin" />
-          ) : (
-            <Plus className="h-4 w-4 text-muted-foreground" />
+    <div className="flex items-center justify-center flex-1 p-10">
+      <div className="grid grid-cols-2 gap-6 w-full max-w-xl">
+        {/* Base Session button */}
+        <button
+          onClick={onBaseSession}
+          disabled={isCreating}
+          className={cn(
+            'relative flex flex-col items-center justify-center gap-4 aspect-square p-8 rounded-xl text-sm transition-colors',
+            'hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring',
+            'border border-border'
           )}
-          <div className="flex flex-col items-start">
-            <span>New Worktree</span>
-            <span className="text-xs text-muted-foreground">Create an isolated branch for your task</span>
+        >
+          <GitBranch className="h-10 w-10 text-muted-foreground" />
+          <div className="flex flex-col items-center gap-1.5">
+            <span className="font-medium text-base">
+              {hasBaseSession ? 'Switch to Base Session' : 'New Base Session'}
+            </span>
+            <span className="text-xs text-muted-foreground text-center">
+              Work directly on the project folder
+            </span>
           </div>
-        </div>
-        <kbd className="text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
-          N
-        </kbd>
-      </button>
+          <kbd className="absolute top-3 right-3 text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+            B
+          </kbd>
+        </button>
+
+        {/* New Worktree button */}
+        <button
+          onClick={onCreateWorktree}
+          disabled={isCreating}
+          className={cn(
+            'relative flex flex-col items-center justify-center gap-4 aspect-square p-8 rounded-xl text-sm transition-colors',
+            'hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring',
+            'border border-border'
+          )}
+        >
+          {isCreating ? (
+            <Loader2 className="h-10 w-10 text-muted-foreground animate-spin" />
+          ) : (
+            <Plus className="h-10 w-10 text-muted-foreground" />
+          )}
+          <div className="flex flex-col items-center gap-1.5">
+            <span className="font-medium text-base">New Worktree</span>
+            <span className="text-xs text-muted-foreground text-center">
+              Create an isolated branch for your task
+            </span>
+          </div>
+          <kbd className="absolute top-3 right-3 text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+            N
+          </kbd>
+        </button>
+      </div>
     </div>
   )
 }
@@ -711,6 +783,7 @@ interface GitHubIssuesTabProps {
   issues: GitHubIssue[]
   isLoading: boolean
   isRefetching: boolean
+  isSearching: boolean
   error: Error | null
   onRefresh: () => void
   selectedIndex: number
@@ -719,6 +792,8 @@ interface GitHubIssuesTabProps {
   onInvestigateIssue: (issue: GitHubIssue) => void
   creatingFromNumber: number | null
   searchInputRef: React.RefObject<HTMLInputElement | null>
+  onGhLogin: () => void
+  isGhInstalled: boolean
 }
 
 function GitHubIssuesTab({
@@ -729,6 +804,7 @@ function GitHubIssuesTab({
   issues,
   isLoading,
   isRefetching,
+  isSearching,
   error,
   onRefresh,
   selectedIndex,
@@ -737,6 +813,8 @@ function GitHubIssuesTab({
   onInvestigateIssue,
   creatingFromNumber,
   searchInputRef,
+  onGhLogin,
+  isGhInstalled,
 }: GitHubIssuesTabProps) {
   return (
     <div className="flex flex-col flex-1 min-h-0">
@@ -799,19 +877,33 @@ function GitHubIssuesTab({
           </div>
         )}
 
-        {error && (
-          <div className="flex flex-col items-center justify-center py-8 px-4 text-center">
-            <AlertCircle className="h-5 w-5 text-destructive mb-2" />
+        {error &&
+          (isGhAuthError(error) ? (
+            <GhAuthError onLogin={onGhLogin} isGhInstalled={isGhInstalled} />
+          ) : (
+            <div className="flex flex-col items-center justify-center py-8 px-4 text-center">
+              <AlertCircle className="h-5 w-5 text-destructive mb-2" />
+              <span className="text-sm text-muted-foreground">
+                {error.message || 'Failed to load issues'}
+              </span>
+            </div>
+          ))}
+
+        {!isLoading && !error && issues.length === 0 && !isSearching && (
+          <div className="flex items-center justify-center py-8">
             <span className="text-sm text-muted-foreground">
-              {error.message || 'Failed to load issues'}
+              {searchQuery
+                ? 'No issues match your search'
+                : 'No open issues found'}
             </span>
           </div>
         )}
 
-        {!isLoading && !error && issues.length === 0 && (
+        {!isLoading && !error && issues.length === 0 && isSearching && (
           <div className="flex items-center justify-center py-8">
-            <span className="text-sm text-muted-foreground">
-              {searchQuery ? 'No issues match your search' : 'No open issues found'}
+            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+            <span className="ml-2 text-sm text-muted-foreground">
+              Searching GitHub...
             </span>
           </div>
         )}
@@ -830,6 +922,14 @@ function GitHubIssuesTab({
                 onInvestigate={() => onInvestigateIssue(issue)}
               />
             ))}
+            {isSearching && (
+              <div className="flex items-center justify-center py-2">
+                <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
+                <span className="ml-1.5 text-xs text-muted-foreground">
+                  Searching GitHub for more results...
+                </span>
+              </div>
+            )}
           </div>
         )}
       </ScrollArea>
@@ -845,6 +945,7 @@ interface GitHubPRsTabProps {
   prs: GitHubPullRequest[]
   isLoading: boolean
   isRefetching: boolean
+  isSearching: boolean
   error: Error | null
   onRefresh: () => void
   selectedIndex: number
@@ -853,6 +954,8 @@ interface GitHubPRsTabProps {
   onInvestigatePR: (pr: GitHubPullRequest) => void
   creatingFromNumber: number | null
   searchInputRef: React.RefObject<HTMLInputElement | null>
+  onGhLogin: () => void
+  isGhInstalled: boolean
 }
 
 function GitHubPRsTab({
@@ -863,6 +966,7 @@ function GitHubPRsTab({
   prs,
   isLoading,
   isRefetching,
+  isSearching,
   error,
   onRefresh,
   selectedIndex,
@@ -871,6 +975,8 @@ function GitHubPRsTab({
   onInvestigatePR,
   creatingFromNumber,
   searchInputRef,
+  onGhLogin,
+  isGhInstalled,
 }: GitHubPRsTabProps) {
   return (
     <div className="flex flex-col flex-1 min-h-0">
@@ -933,19 +1039,33 @@ function GitHubPRsTab({
           </div>
         )}
 
-        {error && (
-          <div className="flex flex-col items-center justify-center py-8 px-4 text-center">
-            <AlertCircle className="h-5 w-5 text-destructive mb-2" />
+        {error &&
+          (isGhAuthError(error) ? (
+            <GhAuthError onLogin={onGhLogin} isGhInstalled={isGhInstalled} />
+          ) : (
+            <div className="flex flex-col items-center justify-center py-8 px-4 text-center">
+              <AlertCircle className="h-5 w-5 text-destructive mb-2" />
+              <span className="text-sm text-muted-foreground">
+                {error.message || 'Failed to load pull requests'}
+              </span>
+            </div>
+          ))}
+
+        {!isLoading && !error && prs.length === 0 && !isSearching && (
+          <div className="flex items-center justify-center py-8">
             <span className="text-sm text-muted-foreground">
-              {error.message || 'Failed to load pull requests'}
+              {searchQuery
+                ? 'No PRs match your search'
+                : 'No open pull requests found'}
             </span>
           </div>
         )}
 
-        {!isLoading && !error && prs.length === 0 && (
+        {!isLoading && !error && prs.length === 0 && isSearching && (
           <div className="flex items-center justify-center py-8">
-            <span className="text-sm text-muted-foreground">
-              {searchQuery ? 'No PRs match your search' : 'No open pull requests found'}
+            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+            <span className="ml-2 text-sm text-muted-foreground">
+              Searching GitHub...
             </span>
           </div>
         )}
@@ -964,6 +1084,14 @@ function GitHubPRsTab({
                 onInvestigate={() => onInvestigatePR(pr)}
               />
             ))}
+            {isSearching && (
+              <div className="flex items-center justify-center py-2">
+                <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
+                <span className="ml-1.5 text-xs text-muted-foreground">
+                  Searching GitHub for more results...
+                </span>
+              </div>
+            )}
           </div>
         )}
       </ScrollArea>
@@ -1100,7 +1228,11 @@ function PRItem({
         <GitPullRequest
           className={cn(
             'h-4 w-4 mt-0.5 flex-shrink-0',
-            pr.state === 'OPEN' ? 'text-green-500' : pr.state === 'MERGED' ? 'text-purple-500' : 'text-red-500'
+            pr.state === 'OPEN'
+              ? 'text-green-500'
+              : pr.state === 'MERGED'
+                ? 'text-purple-500'
+                : 'text-red-500'
           )}
         />
       )}

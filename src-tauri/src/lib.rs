@@ -3,13 +3,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
+
+#[cfg(target_os = "macos")]
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 
 mod background_tasks;
 mod chat;
 mod claude_cli;
 mod gh_cli;
+pub mod http_server;
 mod platform;
 mod projects;
 mod terminal;
@@ -104,6 +107,10 @@ pub struct AppPreferences {
     pub archive_retention_days: u32, // Days to keep archived items before auto-cleanup (0 = disabled)
     #[serde(default = "default_session_grouping_enabled")]
     pub session_grouping_enabled: bool, // Group session tabs by status when >3 sessions
+    #[serde(default = "default_canvas_enabled")]
+    pub canvas_enabled: bool, // Show the canvas tab for session overview
+    #[serde(default)]
+    pub canvas_only_mode: bool, // Always show canvas view, hide session tabs
     #[serde(default = "default_syntax_theme_dark")]
     pub syntax_theme_dark: String, // Syntax highlighting theme for dark mode
     #[serde(default = "default_syntax_theme_light")]
@@ -118,6 +125,8 @@ pub struct AppPreferences {
     pub parallel_execution_prompt_enabled: bool, // Add system prompt to encourage parallel sub-agent execution
     #[serde(default)]
     pub magic_prompts: MagicPrompts, // Customizable prompts for AI-powered features
+    #[serde(default)]
+    pub magic_prompt_models: MagicPromptModels, // Per-prompt model overrides
     #[serde(default = "default_file_edit_mode")]
     pub file_edit_mode: String, // How to edit files: inline (CodeMirror) or external (VS Code, etc.)
     #[serde(default)]
@@ -128,6 +137,22 @@ pub struct AppPreferences {
     pub waiting_sound: String, // Sound when session is waiting for input: none, ding, chime, pop, choochoo
     #[serde(default = "default_review_sound")]
     pub review_sound: String, // Sound when session finishes reviewing: none, ding, chime, pop, choochoo
+    #[serde(default)]
+    pub http_server_auto_start: bool, // Auto-start HTTP server on app launch
+    #[serde(default = "default_http_server_port")]
+    pub http_server_port: u16, // HTTP server port (default: 3456)
+    #[serde(default)]
+    pub http_server_token: Option<String>, // Persisted auth token (generated once)
+    #[serde(default)]
+    pub http_server_localhost_only: bool, // Bind to localhost only (more secure)
+    #[serde(default = "default_http_server_token_required")]
+    pub http_server_token_required: bool, // Require token for web access (default true)
+    #[serde(default = "default_auto_archive_on_pr_merged")]
+    pub auto_archive_on_pr_merged: bool, // Auto-archive worktrees when their PR is merged
+    #[serde(default = "default_show_keybinding_hints")]
+    pub show_keybinding_hints: bool, // Show keyboard shortcut hints at bottom of canvas views
+    #[serde(default)]
+    pub debug_mode_enabled: bool, // Show debug panel in chat sessions (default: false)
 }
 
 fn default_auto_branch_naming() -> bool {
@@ -143,6 +168,10 @@ fn default_auto_session_naming() -> bool {
 }
 
 fn default_session_grouping_enabled() -> bool {
+    true // Enabled by default
+}
+
+fn default_canvas_enabled() -> bool {
     true // Enabled by default
 }
 
@@ -171,7 +200,14 @@ fn default_thinking_level() -> String {
 }
 
 fn default_terminal() -> String {
-    "terminal".to_string()
+    #[cfg(target_os = "windows")]
+    {
+        "windows-terminal".to_string()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "terminal".to_string()
+    }
 }
 
 fn default_editor() -> String {
@@ -242,6 +278,22 @@ fn default_review_sound() -> String {
     "none".to_string()
 }
 
+fn default_http_server_port() -> u16 {
+    3456
+}
+
+fn default_http_server_token_required() -> bool {
+    true // Require token by default for security
+}
+
+fn default_auto_archive_on_pr_merged() -> bool {
+    true // Enabled by default
+}
+
+fn default_show_keybinding_hints() -> bool {
+    true // Enabled by default
+}
+
 // =============================================================================
 // Magic Prompts - Customizable prompts for AI-powered features
 // =============================================================================
@@ -261,6 +313,8 @@ pub struct MagicPrompts {
     pub code_review: String,
     #[serde(default = "default_context_summary_prompt")]
     pub context_summary: String,
+    #[serde(default = "default_resolve_conflicts_prompt")]
+    pub resolve_conflicts: String,
 }
 
 fn default_investigate_issue_prompt() -> String {
@@ -424,6 +478,47 @@ Format as clean markdown. Be concise but capture reasoning.
         .to_string()
 }
 
+fn default_resolve_conflicts_prompt() -> String {
+    r#"Please help me resolve these conflicts. Analyze the diff above, explain what's conflicting in each file, and guide me through resolving each conflict.
+
+After resolving each file's conflicts, stage it with `git add`. Then run the appropriate continue command (`git rebase --continue`, `git merge --continue`, or `git cherry-pick --continue`). If more conflicts appear, resolve those too. Keep going until the operation is fully complete and the branch is ready to push."#
+        .to_string()
+}
+
+/// Per-prompt model overrides for magic prompts
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MagicPromptModels {
+    #[serde(default = "default_model")]
+    pub investigate_model: String,
+    #[serde(default = "default_haiku_model")]
+    pub pr_content_model: String,
+    #[serde(default = "default_haiku_model")]
+    pub commit_message_model: String,
+    #[serde(default = "default_haiku_model")]
+    pub code_review_model: String,
+    #[serde(default = "default_model")]
+    pub context_summary_model: String,
+    #[serde(default = "default_model")]
+    pub resolve_conflicts_model: String,
+}
+
+fn default_haiku_model() -> String {
+    "haiku".to_string()
+}
+
+impl Default for MagicPromptModels {
+    fn default() -> Self {
+        Self {
+            investigate_model: default_model(),
+            pr_content_model: default_haiku_model(),
+            commit_message_model: default_haiku_model(),
+            code_review_model: default_haiku_model(),
+            context_summary_model: default_model(),
+            resolve_conflicts_model: default_model(),
+        }
+    }
+}
+
 impl Default for MagicPrompts {
     fn default() -> Self {
         Self {
@@ -433,6 +528,7 @@ impl Default for MagicPrompts {
             commit_message: default_commit_message_prompt(),
             code_review: default_code_review_prompt(),
             context_summary: default_context_summary_prompt(),
+            resolve_conflicts: default_resolve_conflicts_prompt(),
         }
     }
 }
@@ -458,6 +554,8 @@ impl Default for AppPreferences {
             keybindings: default_keybindings(),
             archive_retention_days: default_archive_retention_days(),
             session_grouping_enabled: default_session_grouping_enabled(),
+            canvas_enabled: default_canvas_enabled(),
+            canvas_only_mode: false,
             syntax_theme_dark: default_syntax_theme_dark(),
             syntax_theme_light: default_syntax_theme_light(),
             disable_thinking_in_non_plan_modes: default_disable_thinking_in_non_plan_modes(),
@@ -465,11 +563,20 @@ impl Default for AppPreferences {
             session_recap_model: default_session_recap_model(),
             parallel_execution_prompt_enabled: default_parallel_execution_prompt_enabled(),
             magic_prompts: MagicPrompts::default(),
+            magic_prompt_models: MagicPromptModels::default(),
             file_edit_mode: default_file_edit_mode(),
             ai_language: String::new(),
             allow_web_tools_in_plan_mode: default_allow_web_tools_in_plan_mode(),
             waiting_sound: default_waiting_sound(),
             review_sound: default_review_sound(),
+            http_server_auto_start: false,
+            http_server_port: default_http_server_port(),
+            http_server_token: None,
+            http_server_localhost_only: true, // Default to localhost-only for security
+            http_server_token_required: default_http_server_token_required(),
+            auto_archive_on_pr_merged: default_auto_archive_on_pr_merged(),
+            show_keybinding_hints: default_show_keybinding_hints(),
+            debug_mode_enabled: false,
         }
     }
 }
@@ -530,6 +637,14 @@ pub struct UIState {
     #[serde(default)]
     pub pending_digest_session_ids: Vec<String>,
 
+    /// Modal terminal drawer open state per worktree
+    #[serde(default)]
+    pub modal_terminal_open: std::collections::HashMap<String, bool>,
+
+    /// Modal terminal drawer width in pixels
+    #[serde(default)]
+    pub modal_terminal_width: Option<f64>,
+
     /// Version for future migration support
     #[serde(default = "default_ui_state_version")]
     pub version: u32,
@@ -554,6 +669,8 @@ impl Default for UIState {
             viewing_review_tab: std::collections::HashMap::new(),
             fixed_review_findings: std::collections::HashMap::new(),
             pending_digest_session_ids: Vec::new(),
+            modal_terminal_open: std::collections::HashMap::new(),
+            modal_terminal_width: None,
             version: default_ui_state_version(),
         }
     }
@@ -896,6 +1013,177 @@ async fn cleanup_old_recovery_files(app: AppHandle) -> Result<u32, String> {
     Ok(removed_count)
 }
 
+// =============================================================================
+// HTTP Server Tauri Commands
+// =============================================================================
+
+#[tauri::command]
+async fn start_http_server(
+    app: AppHandle,
+    port: Option<u16>,
+) -> Result<http_server::server::ServerStatus, String> {
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    let prefs = load_preferences(app.clone()).await?;
+    let actual_port = port.unwrap_or(prefs.http_server_port);
+    let localhost_only = prefs.http_server_localhost_only;
+    let token_required = prefs.http_server_token_required;
+
+    // Generate or load token
+    let token = match prefs.http_server_token {
+        Some(t) if !t.is_empty() => t,
+        _ => {
+            let new_token = http_server::auth::generate_token();
+            // Persist the token
+            let mut prefs = prefs.clone();
+            prefs.http_server_token = Some(new_token.clone());
+            save_preferences(app.clone(), prefs).await?;
+            new_token
+        }
+    };
+
+    // Check if already running
+    {
+        let handle_state =
+            app.try_state::<Arc<Mutex<Option<http_server::server::HttpServerHandle>>>>();
+        if let Some(state) = handle_state {
+            let handle = state.lock().await;
+            if handle.is_some() {
+                return Err("HTTP server is already running".to_string());
+            }
+        }
+    }
+
+    // Start the server
+    let handle =
+        http_server::server::start_server(app.clone(), actual_port, token, localhost_only, token_required).await?;
+    let status = http_server::server::ServerStatus {
+        running: true,
+        url: Some(handle.url.clone()),
+        token: Some(handle.token.clone()),
+        port: Some(handle.port),
+        localhost_only: Some(handle.localhost_only),
+    };
+
+    // Store the handle
+    let handle_state = app.try_state::<Arc<Mutex<Option<http_server::server::HttpServerHandle>>>>();
+    if let Some(state) = handle_state {
+        let mut guard = state.lock().await;
+        *guard = Some(handle);
+    }
+
+    log::info!(
+        "HTTP server started: {} (localhost_only: {})",
+        status.url.as_deref().unwrap_or("unknown"),
+        localhost_only
+    );
+    Ok(status)
+}
+
+#[tauri::command]
+async fn stop_http_server(app: AppHandle) -> Result<(), String> {
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    let handle_state = app.try_state::<Arc<Mutex<Option<http_server::server::HttpServerHandle>>>>();
+    if let Some(state) = handle_state {
+        let mut guard = state.lock().await;
+        if let Some(handle) = guard.take() {
+            let _ = handle.shutdown_tx.send(());
+            log::info!("HTTP server stopped");
+        }
+    }
+
+    Ok(())
+}
+
+/// Start HTTP server with explicit localhost_only override (for headless mode)
+async fn start_http_server_headless(
+    app: AppHandle,
+    port: u16,
+    bind_all_interfaces: bool,
+) -> Result<http_server::server::ServerStatus, String> {
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    let prefs = load_preferences(app.clone()).await?;
+    // In headless mode with bind_all_interfaces=true, override localhost_only to false
+    let localhost_only = if bind_all_interfaces {
+        false
+    } else {
+        prefs.http_server_localhost_only
+    };
+    let token_required = prefs.http_server_token_required;
+
+    // Generate or load token
+    let token = match prefs.http_server_token {
+        Some(t) if !t.is_empty() => t,
+        _ => {
+            let new_token = http_server::auth::generate_token();
+            // Persist the token
+            let mut prefs = prefs.clone();
+            prefs.http_server_token = Some(new_token.clone());
+            save_preferences(app.clone(), prefs).await?;
+            new_token
+        }
+    };
+
+    // Check if already running
+    {
+        let handle_state =
+            app.try_state::<Arc<Mutex<Option<http_server::server::HttpServerHandle>>>>();
+        if let Some(state) = handle_state {
+            let handle = state.lock().await;
+            if handle.is_some() {
+                return Err("HTTP server is already running".to_string());
+            }
+        }
+    }
+
+    // Start the server
+    let handle =
+        http_server::server::start_server(app.clone(), port, token, localhost_only, token_required).await?;
+    let status = http_server::server::ServerStatus {
+        running: true,
+        url: Some(handle.url.clone()),
+        token: Some(handle.token.clone()),
+        port: Some(handle.port),
+        localhost_only: Some(handle.localhost_only),
+    };
+
+    // Store the handle
+    let handle_state = app.try_state::<Arc<Mutex<Option<http_server::server::HttpServerHandle>>>>();
+    if let Some(state) = handle_state {
+        let mut guard = state.lock().await;
+        *guard = Some(handle);
+    }
+
+    log::info!(
+        "HTTP server started: {} (localhost_only: {})",
+        status.url.as_deref().unwrap_or("unknown"),
+        localhost_only
+    );
+    Ok(status)
+}
+
+#[tauri::command]
+async fn get_http_server_status(
+    app: AppHandle,
+) -> Result<http_server::server::ServerStatus, String> {
+    Ok(http_server::server::get_server_status(app).await)
+}
+
+#[tauri::command]
+async fn regenerate_http_token(app: AppHandle) -> Result<String, String> {
+    let new_token = http_server::auth::generate_token();
+    let mut prefs = load_preferences(app.clone()).await?;
+    prefs.http_server_token = Some(new_token.clone());
+    save_preferences(app.clone(), prefs).await?;
+    Ok(new_token)
+}
+
+#[cfg(target_os = "macos")]
 // Create the native menu system
 fn create_app_menu(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     log::trace!("Setting up native menu system");
@@ -965,14 +1253,14 @@ fn create_app_menu(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error
 /// (.zprofile, .bash_profile) while avoiding .zshrc which triggers TCC dialogs on Sequoia.
 #[cfg(target_os = "macos")]
 fn fix_macos_path() {
-    use std::process::Command;
+    use crate::platform::silent_command;
 
     // Get user's shell from $SHELL, default to zsh (macOS default since Catalina)
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
 
     // Spawn a login (-l) + interactive (-i) shell to source all config files
     // including .zshrc where tools like bun, nvm add their PATH entries
-    let output = Command::new(&shell)
+    let output = silent_command(&shell)
         .args(["-l", "-i", "-c", "echo $PATH"])
         .output();
 
@@ -996,10 +1284,69 @@ fn fix_macos_path() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Parse CLI arguments for headless mode
+    let args: Vec<String> = std::env::args().collect();
+    let headless = args.iter().any(|a| a == "--headless");
+
     // Fix PATH environment for macOS GUI applications
     // GUI apps don't inherit shell PATH - spawns login shell to get PATH from profiles
     #[cfg(target_os = "macos")]
     fix_macos_path();
+
+    // FIX: Avoid WebKit GBM buffer errors on Linux (especially NVIDIA)
+    //
+    // This issue occurs when using transparent windows with WebKitGTK on Linux,
+    // particularly with NVIDIA GPUs. The error "Failed to create GBM buffer of size NxN: Invalid argument"
+    // is caused by incompatibilities between hardware-accelerated compositing and certain
+    // GPU drivers/compositors.
+    //
+    // Related issues:
+    // - https://github.com/tauri-apps/tauri/issues/13493
+    // - https://github.com/tauri-apps/tauri/issues/8254
+    // - https://bugs.webkit.org/show_bug.cgi?id=165246
+    // - https://github.com/tauri-apps/tauri/issues/9394 (NVIDIA problems doc)
+    //
+    // The fix disables problematic GPU compositing modes. Users can override via env vars:
+    // - JEAN_FORCE_X11=1 to force X11 backend (default: no)
+    // - WEBKIT_DISABLE_COMPOSITING_MODE=0 to re-enable GPU compositing (risky)
+    #[cfg(target_os = "linux")]
+    {
+        log::trace!("Setting WebKit compatibility fixes for Linux");
+
+        // Disable problematic GPU compositing modes
+        if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
+            std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+            log::trace!("WEBKIT_DISABLE_COMPOSITING_MODE=1");
+        }
+
+        // Disable DMABUF renderer (common cause of GBM errors)
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+            log::trace!("WEBKIT_DISABLE_DMABUF_RENDERER=1");
+        }
+
+        // Force X11 backend if Wayland causes issues
+        // Check if user explicitly wants Wayland via environment variable
+        let force_x11 = std::env::var("JEAN_FORCE_X11").unwrap_or_else(|_| "0".to_string()) == "1";
+        if force_x11 && std::env::var_os("GDK_BACKEND").is_none() {
+            std::env::set_var("GDK_BACKEND", "x11");
+            log::trace!("GDK_BACKEND=x11 (forced by JEAN_FORCE_X11)");
+        }
+    }
+
+    // Build log targets conditionally (skip webview in headless mode)
+    let mut log_targets = vec![tauri_plugin_log::Target::new(
+        tauri_plugin_log::TargetKind::Stdout,
+    )];
+    if !headless {
+        log_targets.push(tauri_plugin_log::Target::new(
+            tauri_plugin_log::TargetKind::Webview,
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    log_targets.push(tauri_plugin_log::Target::new(
+        tauri_plugin_log::TargetKind::LogDir { file_name: None },
+    ));
 
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1016,17 +1363,7 @@ pub fn run() {
                 // Silence noisy external crates
                 .level_for("globset", log::LevelFilter::Warn)
                 .level_for("ignore", log::LevelFilter::Warn)
-                .targets([
-                    // Always log to stdout for development
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
-                    // Log to webview console for development
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Webview),
-                    // Log to system logs on macOS (appears in Console.app)
-                    #[cfg(target_os = "macos")]
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
-                        file_name: None,
-                    }),
-                ])
+                .targets(log_targets)
                 .build(),
         )
         .plugin(tauri_plugin_fs::init())
@@ -1035,12 +1372,20 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
             log::trace!("🚀 Application starting up");
             log::trace!(
                 "App handle initialized for package: {}",
                 app.package_info().name
             );
+
+            // In headless mode, close the window immediately
+            if headless {
+                log::info!("Running in headless mode");
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.close();
+                }
+            }
 
             // Recover any incomplete runs from previous session (crash recovery)
             let app_handle = app.handle().clone();
@@ -1062,88 +1407,167 @@ pub fn run() {
                 }
             }
 
-            // Set up native menu system
-            if let Err(e) = create_app_menu(app) {
-                log::error!("Failed to create app menu: {e}");
-                return Err(e);
+            // Skip menu creation in headless mode (no window to attach to)
+            #[cfg(target_os = "macos")]
+            if !headless {
+                log::trace!("Creating macOS app menu");
+                if let Err(e) = create_app_menu(app) {
+                    log::error!("Failed to create app menu: {e}");
+                    return Err(e);
+                }
             }
 
-            // Set up menu event handlers
-            app.on_menu_event(move |app, event| {
-                log::trace!("Menu event received: {:?}", event.id());
+            #[cfg(target_os = "macos")]
+            if !headless {
+                // Set up menu event handlers
+                app.on_menu_event(move |app, event| {
+                    log::trace!("Menu event received: {:?}", event.id());
 
-                match event.id().as_ref() {
-                    "about" => {
-                        log::trace!("About menu item clicked");
-                        // Emit event to React for handling
-                        match app.emit("menu-about", ()) {
-                            Ok(_) => log::trace!("Successfully emitted menu-about event"),
-                            Err(e) => log::error!("Failed to emit menu-about event: {e}"),
-                        }
-                    }
-                    "check-updates" => {
-                        log::trace!("Check for Updates menu item clicked");
-                        // Emit event to React for handling
-                        match app.emit("menu-check-updates", ()) {
-                            Ok(_) => log::trace!("Successfully emitted menu-check-updates event"),
-                            Err(e) => log::error!("Failed to emit menu-check-updates event: {e}"),
-                        }
-                    }
-                    "preferences" => {
-                        log::trace!("Preferences menu item clicked");
-                        // Emit event to React for handling
-                        match app.emit("menu-preferences", ()) {
-                            Ok(_) => log::trace!("Successfully emitted menu-preferences event"),
-                            Err(e) => log::error!("Failed to emit menu-preferences event: {e}"),
-                        }
-                    }
-                    "toggle-left-sidebar" => {
-                        log::trace!("Toggle Left Sidebar menu item clicked");
-                        // Emit event to React for handling
-                        match app.emit("menu-toggle-left-sidebar", ()) {
-                            Ok(_) => {
-                                log::trace!("Successfully emitted menu-toggle-left-sidebar event")
-                            }
-                            Err(e) => {
-                                log::error!("Failed to emit menu-toggle-left-sidebar event: {e}")
+                    match event.id().as_ref() {
+                        "about" => {
+                            log::trace!("About menu item clicked");
+                            // Emit event to React for handling
+                            match app.emit("menu-about", ()) {
+                                Ok(_) => log::trace!("Successfully emitted menu-about event"),
+                                Err(e) => log::error!("Failed to emit menu-about event: {e}"),
                             }
                         }
-                    }
-                    "toggle-right-sidebar" => {
-                        log::trace!("Toggle Right Sidebar menu item clicked");
-                        // Emit event to React for handling
-                        match app.emit("menu-toggle-right-sidebar", ()) {
-                            Ok(_) => {
-                                log::trace!("Successfully emitted menu-toggle-right-sidebar event")
-                            }
-                            Err(e) => {
-                                log::error!("Failed to emit menu-toggle-right-sidebar event: {e}")
-                            }
-                        }
-                    }
-                    "open-pull-request" => {
-                        log::trace!("Open Pull Request menu item clicked");
-                        // Emit event to React for handling
-                        match app.emit("menu-open-pull-request", ()) {
-                            Ok(_) => {
-                                log::trace!("Successfully emitted menu-open-pull-request event")
-                            }
-                            Err(e) => {
-                                log::error!("Failed to emit menu-open-pull-request event: {e}")
+                        "check-updates" => {
+                            log::trace!("Check for Updates menu item clicked");
+                            // Emit event to React for handling
+                            match app.emit("menu-check-updates", ()) {
+                                Ok(_) => {
+                                    log::trace!("Successfully emitted menu-check-updates event")
+                                }
+                                Err(e) => {
+                                    log::error!("Failed to emit menu-check-updates event: {e}")
+                                }
                             }
                         }
+                        "preferences" => {
+                            log::trace!("Preferences menu item clicked");
+                            // Emit event to React for handling
+                            match app.emit("menu-preferences", ()) {
+                                Ok(_) => log::trace!("Successfully emitted menu-preferences event"),
+                                Err(e) => log::error!("Failed to emit menu-preferences event: {e}"),
+                            }
+                        }
+                        "toggle-left-sidebar" => {
+                            log::trace!("Toggle Left Sidebar menu item clicked");
+                            // Emit event to React for handling
+                            match app.emit("menu-toggle-left-sidebar", ()) {
+                                Ok(_) => {
+                                    log::trace!(
+                                        "Successfully emitted menu-toggle-left-sidebar event"
+                                    )
+                                }
+                                Err(e) => {
+                                    log::error!(
+                                        "Failed to emit menu-toggle-left-sidebar event: {e}"
+                                    )
+                                }
+                            }
+                        }
+                        "toggle-right-sidebar" => {
+                            log::trace!("Toggle Right Sidebar menu item clicked");
+                            // Emit event to React for handling
+                            match app.emit("menu-toggle-right-sidebar", ()) {
+                                Ok(_) => {
+                                    log::trace!(
+                                        "Successfully emitted menu-toggle-right-sidebar event"
+                                    )
+                                }
+                                Err(e) => {
+                                    log::error!(
+                                        "Failed to emit menu-toggle-right-sidebar event: {e}"
+                                    )
+                                }
+                            }
+                        }
+                        "open-pull-request" => {
+                            log::trace!("Open Pull Request menu item clicked");
+                            // Emit event to React for handling
+                            match app.emit("menu-open-pull-request", ()) {
+                                Ok(_) => {
+                                    log::trace!("Successfully emitted menu-open-pull-request event")
+                                }
+                                Err(e) => {
+                                    log::error!("Failed to emit menu-open-pull-request event: {e}")
+                                }
+                            }
+                        }
+                        _ => {
+                            log::trace!("Unhandled menu event: {:?}", event.id());
+                        }
                     }
-                    _ => {
-                        log::trace!("Unhandled menu event: {:?}", event.id());
-                    }
-                }
-            });
+                });
+            }
 
             // Initialize background task manager
             let task_manager = background_tasks::BackgroundTaskManager::new(app.handle().clone());
             task_manager.start();
             app.manage(task_manager);
             log::trace!("Background task manager initialized");
+
+            // Initialize HTTP server infrastructure
+            let (broadcaster, _) = http_server::WsBroadcaster::new();
+            app.manage(broadcaster);
+            app.manage(std::sync::Arc::new(tokio::sync::Mutex::new(
+                None::<http_server::server::HttpServerHandle>,
+            )));
+            log::trace!("HTTP server infrastructure initialized");
+
+            // Start HTTP server (always in headless mode, or if auto-start configured)
+            let app_handle_http = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                match load_preferences(app_handle_http.clone()).await {
+                    Ok(prefs) if headless || prefs.http_server_auto_start => {
+                        let port = prefs.http_server_port;
+                        log::info!("Starting HTTP server on port {port}");
+                        match start_http_server_headless(
+                            app_handle_http,
+                            port,
+                            headless, // In headless mode, bind to 0.0.0.0
+                        )
+                        .await
+                        {
+                            Ok(status) => {
+                                let url = status.url.unwrap_or_default();
+                                let token = status.token.unwrap_or_default();
+                                log::info!("HTTP server started: {url}");
+                                if headless {
+                                    // Print to stdout for scripts/users to capture
+                                    println!("\n╔══════════════════════════════════════════════════════════════╗");
+                                    println!("║  Jean server running in headless mode                        ║");
+                                    println!("╠══════════════════════════════════════════════════════════════╣");
+                                    println!("║  URL: {url:<54} ║");
+                                    println!("║  Token: {token:<52} ║");
+                                    println!("║                                                              ║");
+                                    println!("║  Open in browser: {url}?token={token}");
+                                    println!("╚══════════════════════════════════════════════════════════════╝\n");
+                                }
+                            }
+                            Err(e) => {
+                                log::error!("Failed to start HTTP server: {e}");
+                                if headless {
+                                    eprintln!("Error: Failed to start HTTP server: {e}");
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
+                    }
+                    Ok(_) => {
+                        // Not headless and auto-start not configured
+                    }
+                    Err(e) => {
+                        log::error!("Failed to load preferences: {e}");
+                        if headless {
+                            eprintln!("Error: Failed to load preferences: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            });
 
             Ok(())
         })
@@ -1158,6 +1582,8 @@ pub fn run() {
             load_emergency_data,
             cleanup_old_recovery_files,
             // Project management commands
+            projects::check_git_identity,
+            projects::set_git_identity,
             projects::list_projects,
             projects::add_project,
             projects::init_git_in_folder,
@@ -1167,6 +1593,7 @@ pub fn run() {
             projects::get_worktree,
             projects::create_worktree,
             projects::create_worktree_from_existing_branch,
+            projects::checkout_pr,
             projects::delete_worktree,
             projects::create_base_session,
             projects::close_base_session,
@@ -1189,6 +1616,9 @@ pub fn run() {
             projects::run_review_with_ai,
             projects::commit_changes,
             projects::open_project_on_github,
+            projects::open_branch_on_github,
+            projects::get_github_branch_url,
+            projects::get_github_repo_url,
             projects::list_worktree_files,
             projects::get_project_branches,
             projects::update_project_settings,
@@ -1203,6 +1633,8 @@ pub fn run() {
             projects::git_pull,
             projects::git_push,
             projects::merge_worktree_to_base,
+            projects::get_merge_conflicts,
+            projects::fetch_and_merge_base,
             projects::reorder_projects,
             projects::reorder_worktrees,
             projects::fetch_worktrees_status,
@@ -1211,12 +1643,14 @@ pub fn run() {
             projects::list_claude_commands,
             // GitHub issues commands
             projects::list_github_issues,
+            projects::search_github_issues,
             projects::get_github_issue,
             projects::load_issue_context,
             projects::list_loaded_issue_contexts,
             projects::remove_issue_context,
             // GitHub PR commands
             projects::list_github_prs,
+            projects::search_github_prs,
             projects::get_github_pr,
             projects::load_pr_context,
             projects::list_loaded_pr_contexts,
@@ -1274,6 +1708,7 @@ pub fn run() {
             chat::mark_plan_approved,
             // Chat commands - Image handling
             chat::save_pasted_image,
+            chat::save_dropped_image,
             chat::delete_pasted_image,
             // Chat commands - Text paste handling
             chat::save_pasted_text,
@@ -1294,6 +1729,9 @@ pub fn run() {
             chat::generate_context_from_session,
             // Chat commands - Session digest (context recall)
             chat::generate_session_digest,
+            chat::update_session_digest,
+            // Chat commands - Real-time setting sync
+            chat::broadcast_session_setting,
             // Chat commands - Debug info
             chat::get_session_debug_info,
             // Chat commands - Session resume (detached process recovery)
@@ -1318,22 +1756,36 @@ pub fn run() {
             background_tasks::commands::set_remote_poll_interval,
             background_tasks::commands::get_remote_poll_interval,
             background_tasks::commands::trigger_immediate_remote_poll,
+            // HTTP server commands
+            start_http_server,
+            stop_http_server,
+            get_http_server_status,
+            regenerate_http_token,
         ])
         .build(tauri::generate_context!())
         .expect("error building tauri application")
-        .run(|_app_handle, event| match &event {
+        .run(move |_app_handle, event| match &event {
             tauri::RunEvent::Exit => {
                 eprintln!("[TERMINAL CLEANUP] RunEvent::Exit received");
                 let killed = terminal::cleanup_all_terminals();
                 eprintln!("[TERMINAL CLEANUP] Killed {killed} terminal(s)");
             }
-            tauri::RunEvent::ExitRequested { .. } => {
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                // In headless mode, prevent exit when window closes
+                if headless {
+                    api.prevent_exit();
+                    return;
+                }
                 eprintln!("[TERMINAL CLEANUP] RunEvent::ExitRequested received");
                 let killed = terminal::cleanup_all_terminals();
                 eprintln!("[TERMINAL CLEANUP] Killed {killed} terminal(s) on ExitRequested");
             }
             tauri::RunEvent::WindowEvent { label, event, .. } => {
                 if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    // In headless mode, we already closed the window, don't cleanup terminals
+                    if headless {
+                        return;
+                    }
                     eprintln!("[TERMINAL CLEANUP] Window {label} close requested");
                     let killed = terminal::cleanup_all_terminals();
                     eprintln!("[TERMINAL CLEANUP] Killed {killed} terminal(s) on CloseRequested");

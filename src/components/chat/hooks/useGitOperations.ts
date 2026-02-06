@@ -1,25 +1,33 @@
 import { useCallback, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { invoke } from '@/lib/transport'
+import { isNativeApp } from '@/lib/environment'
 import type { QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useChatStore } from '@/store/chat-store'
 import { useProjectsStore } from '@/store/projects-store'
 import { chatQueryKeys } from '@/services/chat'
 import { saveWorktreePr, projectsQueryKeys } from '@/services/projects'
-import { triggerImmediateGitPoll } from '@/services/git-status'
+import {
+  gitPull,
+  gitPush,
+  triggerImmediateGitPoll,
+} from '@/services/git-status'
 import { isBaseSession } from '@/types/projects'
 import type {
   CreatePrResponse,
   CreateCommitResponse,
   ReviewResponse,
   MergeWorktreeResponse,
+  MergeConflictsResponse,
   MergeType,
   Worktree,
   Project,
 } from '@/types/projects'
 import type { Session } from '@/types/chat'
-import type { AppPreferences } from '@/types/preferences'
+import {
+  DEFAULT_RESOLVE_CONFLICTS_PROMPT,
+  type AppPreferences,
+} from '@/types/preferences'
 
 interface UseGitOperationsParams {
   activeWorktreeId: string | null | undefined
@@ -36,12 +44,20 @@ interface UseGitOperationsReturn {
   handleCommit: () => Promise<void>
   /** Creates commit with AI-generated message and pushes to remote */
   handleCommitAndPush: () => Promise<void>
+  /** Pulls changes from remote */
+  handlePull: () => Promise<void>
+  /** Pushes commits to remote */
+  handlePush: () => Promise<void>
   /** Creates PR with AI-generated title and description */
   handleOpenPr: () => Promise<void>
   /** Runs AI code review */
   handleReview: () => Promise<void>
   /** Validates and shows merge options dialog */
   handleMerge: () => Promise<void>
+  /** Detects existing merge conflicts and opens resolution session */
+  handleResolveConflicts: () => Promise<void>
+  /** Fetches base branch and merges to create local conflict state for PR conflict resolution */
+  handleResolvePrConflicts: () => Promise<void>
   /** Executes the actual merge with specified type */
   executeMerge: (mergeType: MergeType) => Promise<void>
   /** Whether merge dialog is open */
@@ -85,6 +101,7 @@ export function useGitOperations({
           worktreePath: activeWorktreePath,
           customPrompt: preferences?.magic_prompts?.commit_message,
           push: false,
+          model: preferences?.magic_prompt_models?.commit_message_model,
         }
       )
 
@@ -99,7 +116,12 @@ export function useGitOperations({
     } finally {
       clearWorktreeLoading(activeWorktreeId)
     }
-  }, [activeWorktreeId, activeWorktreePath, preferences?.magic_prompts?.commit_message])
+  }, [
+    activeWorktreeId,
+    activeWorktreePath,
+    preferences?.magic_prompts?.commit_message,
+    preferences?.magic_prompt_models?.commit_message_model,
+  ])
 
   // Handle Commit & Push - creates commit with AI-generated message and pushes
   const handleCommitAndPush = useCallback(async () => {
@@ -116,6 +138,7 @@ export function useGitOperations({
           worktreePath: activeWorktreePath,
           customPrompt: preferences?.magic_prompts?.commit_message,
           push: true,
+          model: preferences?.magic_prompt_models?.commit_message_model,
         }
       )
 
@@ -130,7 +153,55 @@ export function useGitOperations({
     } finally {
       clearWorktreeLoading(activeWorktreeId)
     }
-  }, [activeWorktreeId, activeWorktreePath, preferences?.magic_prompts?.commit_message])
+  }, [
+    activeWorktreeId,
+    activeWorktreePath,
+    preferences?.magic_prompts?.commit_message,
+    preferences?.magic_prompt_models?.commit_message_model,
+  ])
+
+  // Handle Pull - pulls changes from remote
+  const handlePull = useCallback(async () => {
+    if (!activeWorktreePath || !activeWorktreeId) return
+
+    const { setWorktreeLoading, clearWorktreeLoading } = useChatStore.getState()
+    setWorktreeLoading(activeWorktreeId, 'commit')
+    const toastId = toast.loading('Pulling changes...')
+
+    try {
+      const baseBranch = project?.default_branch ?? 'main'
+      await gitPull(activeWorktreePath, baseBranch)
+      triggerImmediateGitPoll()
+      toast.success('Changes pulled', { id: toastId })
+    } catch (error) {
+      if (String(error).includes('Merge conflicts in:')) {
+        toast.warning('Pull resulted in conflicts', { id: toastId })
+      } else {
+        toast.error(`Pull failed: ${error}`, { id: toastId })
+      }
+    } finally {
+      clearWorktreeLoading(activeWorktreeId)
+    }
+  }, [activeWorktreeId, activeWorktreePath, project?.default_branch])
+
+  // Handle Push - pushes commits to remote
+  const handlePush = useCallback(async () => {
+    if (!activeWorktreePath || !activeWorktreeId) return
+
+    const { setWorktreeLoading, clearWorktreeLoading } = useChatStore.getState()
+    setWorktreeLoading(activeWorktreeId, 'commit')
+    const toastId = toast.loading('Pushing changes...')
+
+    try {
+      await gitPush(activeWorktreePath, worktree?.pr_number)
+      triggerImmediateGitPoll()
+      toast.success('Changes pushed', { id: toastId })
+    } catch (error) {
+      toast.error(`Push failed: ${error}`, { id: toastId })
+    } finally {
+      clearWorktreeLoading(activeWorktreeId)
+    }
+  }, [activeWorktreeId, activeWorktreePath, worktree?.pr_number])
 
   // Handle Open PR - creates PR with AI-generated title and description in background
   const handleOpenPr = useCallback(async () => {
@@ -146,6 +217,7 @@ export function useGitOperations({
         {
           worktreePath: activeWorktreePath,
           customPrompt: preferences?.magic_prompts?.pr_content,
+          model: preferences?.magic_prompt_models?.pr_content_model,
         }
       )
 
@@ -164,7 +236,14 @@ export function useGitOperations({
         id: toastId,
         action: {
           label: 'Open',
-          onClick: () => openUrl(result.pr_url),
+          onClick: async () => {
+            if (isNativeApp()) {
+              const { openUrl } = await import('@tauri-apps/plugin-opener')
+              await openUrl(result.pr_url)
+            } else {
+              window.open(result.pr_url, '_blank')
+            }
+          },
         },
       })
     } catch (error) {
@@ -172,7 +251,14 @@ export function useGitOperations({
     } finally {
       clearWorktreeLoading(activeWorktreeId)
     }
-  }, [activeWorktreeId, activeWorktreePath, worktree, queryClient, preferences?.magic_prompts?.pr_content])
+  }, [
+    activeWorktreeId,
+    activeWorktreePath,
+    worktree,
+    queryClient,
+    preferences?.magic_prompts?.pr_content,
+    preferences?.magic_prompt_models?.pr_content_model,
+  ])
 
   // Handle Review - runs AI code review in background
   const handleReview = useCallback(async () => {
@@ -186,6 +272,7 @@ export function useGitOperations({
       const result = await invoke<ReviewResponse>('run_review_with_ai', {
         worktreePath: activeWorktreePath,
         customPrompt: preferences?.magic_prompts?.code_review,
+        model: preferences?.magic_prompt_models?.code_review_model,
       })
 
       // Store review results in Zustand (also activates review tab)
@@ -211,7 +298,12 @@ export function useGitOperations({
     } finally {
       clearWorktreeLoading(activeWorktreeId)
     }
-  }, [activeWorktreeId, activeWorktreePath, preferences?.magic_prompts?.code_review])
+  }, [
+    activeWorktreeId,
+    activeWorktreePath,
+    preferences?.magic_prompts?.code_review,
+    preferences?.magic_prompt_models?.code_review_model,
+  ])
 
   // Handle Merge - validates and shows merge options dialog
   const handleMerge = useCallback(async () => {
@@ -249,6 +341,148 @@ export function useGitOperations({
     setShowMergeDialog(true)
   }, [activeWorktreeId, worktree])
 
+  // Handle Resolve Conflicts - detects existing merge conflicts and opens resolution session
+  const handleResolveConflicts = useCallback(async () => {
+    if (!activeWorktreeId || !worktree) return
+
+    const toastId = toast.loading('Checking for merge conflicts...')
+
+    try {
+      const result = await invoke<MergeConflictsResponse>(
+        'get_merge_conflicts',
+        { worktreeId: activeWorktreeId }
+      )
+
+      if (!result.has_conflicts) {
+        toast.info('No merge conflicts detected', { id: toastId })
+        return
+      }
+
+      toast.warning(`Found conflicts in ${result.conflicts.length} file(s)`, {
+        id: toastId,
+        description: 'Opening conflict resolution session...',
+      })
+
+      const { setActiveSession, setInputDraft } = useChatStore.getState()
+
+      // Create a NEW session tab for conflict resolution
+      const newSession = await invoke<Session>('create_session', {
+        worktreeId: activeWorktreeId,
+        worktreePath: worktree.path,
+        name: 'Resolve conflicts',
+      })
+
+      // Set the new session as active
+      setActiveSession(activeWorktreeId, newSession.id)
+
+      // Build conflict resolution prompt with diff details
+      const conflictFiles = result.conflicts.join('\n- ')
+      const diffSection = result.conflict_diff
+        ? `\n\nHere is the diff showing the conflict details:\n\n\`\`\`diff\n${result.conflict_diff}\n\`\`\``
+        : ''
+
+      const resolveInstructions =
+        preferences?.magic_prompts?.resolve_conflicts ??
+        DEFAULT_RESOLVE_CONFLICTS_PROMPT
+
+      const conflictPrompt = `I have merge conflicts that need to be resolved.
+
+Conflicts in these files:
+- ${conflictFiles}${diffSection}
+
+${resolveInstructions}`
+
+      // Set the input draft for the new session
+      setInputDraft(newSession.id, conflictPrompt)
+
+      // Invalidate queries to refresh session list in tab bar
+      queryClient.invalidateQueries({
+        queryKey: chatQueryKeys.sessions(activeWorktreeId),
+      })
+
+      // Focus input after a short delay to allow UI to update
+      setTimeout(() => {
+        inputRef.current?.focus()
+      }, 100)
+    } catch (error) {
+      toast.error(`Failed to check conflicts: ${error}`, { id: toastId })
+    }
+  }, [activeWorktreeId, worktree, preferences, queryClient, inputRef])
+
+  // Handle PR Conflicts - fetches base branch, merges locally to create conflict state
+  const handleResolvePrConflicts = useCallback(async () => {
+    if (!activeWorktreeId || !worktree) return
+
+    const toastId = toast.loading(
+      'Fetching base branch and checking for conflicts...'
+    )
+
+    try {
+      const result = await invoke<MergeConflictsResponse>(
+        'fetch_and_merge_base',
+        { worktreeId: activeWorktreeId }
+      )
+
+      if (!result.has_conflicts) {
+        toast.success('No conflicts — base branch merged cleanly', {
+          id: toastId,
+        })
+        triggerImmediateGitPoll()
+        return
+      }
+
+      toast.warning(`Found conflicts in ${result.conflicts.length} file(s)`, {
+        id: toastId,
+        description: 'Opening conflict resolution session...',
+      })
+
+      const { setActiveSession, setInputDraft } = useChatStore.getState()
+
+      // Create a NEW session tab for conflict resolution
+      const newSession = await invoke<Session>('create_session', {
+        worktreeId: activeWorktreeId,
+        worktreePath: worktree.path,
+        name: 'PR: resolve conflicts',
+      })
+
+      // Set the new session as active
+      setActiveSession(activeWorktreeId, newSession.id)
+
+      // Build conflict resolution prompt with diff details
+      const conflictFiles = result.conflicts.join('\n- ')
+      const diffSection = result.conflict_diff
+        ? `\n\nHere is the diff showing the conflict details:\n\n\`\`\`diff\n${result.conflict_diff}\n\`\`\``
+        : ''
+
+      const baseBranch = project?.default_branch || 'main'
+      const resolveInstructions =
+        preferences?.magic_prompts?.resolve_conflicts ??
+        DEFAULT_RESOLVE_CONFLICTS_PROMPT
+
+      const conflictPrompt = `I merged \`origin/${baseBranch}\` into this branch to resolve PR conflicts, but there are merge conflicts.
+
+Conflicts in these files:
+- ${conflictFiles}${diffSection}
+
+${resolveInstructions}`
+
+      // Set the input draft for the new session
+      setInputDraft(newSession.id, conflictPrompt)
+
+      // Invalidate queries to refresh session list in tab bar
+      queryClient.invalidateQueries({
+        queryKey: chatQueryKeys.sessions(activeWorktreeId),
+      })
+
+      // Focus input after a short delay to allow UI to update
+      setTimeout(() => {
+        inputRef.current?.focus()
+      }, 100)
+    } catch (error) {
+      toast.error(`Failed to merge base branch: ${error}`, { id: toastId })
+    }
+  }, [activeWorktreeId, worktree, project, preferences, queryClient, inputRef])
+
   // Execute merge with merge type option
   const executeMerge = useCallback(
     async (mergeType: MergeType) => {
@@ -259,7 +493,8 @@ export function useGitOperations({
       setShowMergeDialog(false)
       setPendingMergeWorktree(null)
 
-      const { setWorktreeLoading, clearWorktreeLoading } = useChatStore.getState()
+      const { setWorktreeLoading, clearWorktreeLoading } =
+        useChatStore.getState()
       setWorktreeLoading(activeWorktreeId, 'merge')
       const toastId = toast.loading('Checking for uncommitted changes...')
       const featureBranch = worktreeData.branch
@@ -352,6 +587,10 @@ export function useGitOperations({
           // Get base branch name from the project
           const baseBranch = project?.default_branch || 'main'
 
+          const resolveInstructions =
+            preferences?.magic_prompts?.resolve_conflicts ??
+            DEFAULT_RESOLVE_CONFLICTS_PROMPT
+
           const conflictPrompt = `I tried to merge this branch (\`${featureBranch}\`) into \`${baseBranch}\`, but there are merge conflicts.
 
 To resolve this, please merge \`${baseBranch}\` INTO this branch by running:
@@ -362,7 +601,7 @@ git merge ${baseBranch}
 Then resolve the conflicts in these files:
 - ${conflictFiles}${diffSection}
 
-Please help me resolve these conflicts. Analyze the diff above, explain what's conflicting in each file, and guide me through resolving each conflict.`
+${resolveInstructions}`
 
           // Set the input draft for the new session
           setInputDraft(newSession.id, conflictPrompt)
@@ -383,15 +622,26 @@ Please help me resolve these conflicts. Analyze the diff above, explain what's c
         clearWorktreeLoading(activeWorktreeId)
       }
     },
-    [activeWorktreeId, pendingMergeWorktree, project, queryClient, inputRef]
+    [
+      activeWorktreeId,
+      pendingMergeWorktree,
+      preferences,
+      project,
+      queryClient,
+      inputRef,
+    ]
   )
 
   return {
     handleCommit,
     handleCommitAndPush,
+    handlePull,
+    handlePush,
     handleOpenPr,
     handleReview,
     handleMerge,
+    handleResolveConflicts,
+    handleResolvePrConflicts,
     executeMerge,
     showMergeDialog,
     setShowMergeDialog,

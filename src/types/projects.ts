@@ -98,6 +98,8 @@ export interface Worktree {
   cached_base_branch_behind_count?: number
   /** Cached worktree ahead count (commits unique to worktree, ahead of local base) */
   cached_worktree_ahead_count?: number
+  /** Cached unpushed count (commits not yet pushed to origin/current_branch) */
+  cached_unpushed_count?: number
   /** Display order within project (lower = higher in list, base sessions ignore this) */
   order: number
   /** Unix timestamp when worktree was archived (undefined = not archived) */
@@ -320,4 +322,14 @@ export interface MergeWorktreeResponse {
   conflict_diff?: string
   /** Whether worktree was cleaned up */
   cleaned_up: boolean
+}
+
+/** Response from get_merge_conflicts command */
+export interface MergeConflictsResponse {
+  /** Whether there are unresolved merge conflicts */
+  has_conflicts: boolean
+  /** List of files with conflicts */
+  conflicts: string[]
+  /** Diff showing conflict markers */
+  conflict_diff: string
 }

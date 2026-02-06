@@ -40,6 +40,8 @@ export interface MagicPrompts {
   code_review: string
   /** Prompt for context summarization */
   context_summary: string
+  /** Prompt for resolving git conflicts (appended to conflict resolution messages) */
+  resolve_conflicts: string
 }
 
 /** Default prompt for investigating GitHub issues */
@@ -191,6 +193,11 @@ Format as clean markdown. Be concise but capture reasoning.
 {conversation}
 </conversation>`
 
+/** Default prompt for resolving git conflicts */
+export const DEFAULT_RESOLVE_CONFLICTS_PROMPT = `Please help me resolve these conflicts. Analyze the diff above, explain what's conflicting in each file, and guide me through resolving each conflict.
+
+After resolving each file's conflicts, stage it with \`git add\`. Then run the appropriate continue command (\`git rebase --continue\`, \`git merge --continue\`, or \`git cherry-pick --continue\`). If more conflicts appear, resolve those too. Keep going until the operation is fully complete and the branch is ready to push.`
+
 /** Default values for all magic prompts */
 export const DEFAULT_MAGIC_PROMPTS: MagicPrompts = {
   investigate_issue: DEFAULT_INVESTIGATE_ISSUE_PROMPT,
@@ -199,6 +206,29 @@ export const DEFAULT_MAGIC_PROMPTS: MagicPrompts = {
   commit_message: DEFAULT_COMMIT_MESSAGE_PROMPT,
   code_review: DEFAULT_CODE_REVIEW_PROMPT,
   context_summary: DEFAULT_CONTEXT_SUMMARY_PROMPT,
+  resolve_conflicts: DEFAULT_RESOLVE_CONFLICTS_PROMPT,
+}
+
+/**
+ * Per-prompt model overrides. Field names use snake_case to match Rust struct exactly.
+ */
+export interface MagicPromptModels {
+  investigate_model: ClaudeModel
+  pr_content_model: ClaudeModel
+  commit_message_model: ClaudeModel
+  code_review_model: ClaudeModel
+  context_summary_model: ClaudeModel
+  resolve_conflicts_model: ClaudeModel
+}
+
+/** Default models for each magic prompt */
+export const DEFAULT_MAGIC_PROMPT_MODELS: MagicPromptModels = {
+  investigate_model: 'opus',
+  pr_content_model: 'haiku',
+  commit_message_model: 'haiku',
+  code_review_model: 'haiku',
+  context_summary_model: 'opus',
+  resolve_conflicts_model: 'opus',
 }
 
 // Types that match the Rust AppPreferences struct
@@ -223,6 +253,8 @@ export interface AppPreferences {
   keybindings: KeybindingsMap // User-configurable keyboard shortcuts
   archive_retention_days: number // Days to keep archived items (0 = never delete)
   session_grouping_enabled: boolean // Group session tabs by status when >3 sessions
+  canvas_enabled: boolean // Show the canvas tab for session overview
+  canvas_only_mode: boolean // Always show canvas view, hide session tabs
   syntax_theme_dark: SyntaxTheme // Syntax highlighting theme for dark mode
   syntax_theme_light: SyntaxTheme // Syntax highlighting theme for light mode
   disable_thinking_in_non_plan_modes: boolean // Disable thinking in build/yolo modes (only plan uses thinking)
@@ -230,11 +262,21 @@ export interface AppPreferences {
   session_recap_model: ClaudeModel // Model for generating session recaps
   parallel_execution_prompt_enabled: boolean // Add system prompt to encourage parallel sub-agent execution
   magic_prompts: MagicPrompts // Customizable prompts for AI-powered features
+  magic_prompt_models: MagicPromptModels // Per-prompt model overrides
   file_edit_mode: FileEditMode // How to edit files: inline (CodeMirror) or external (VS Code, etc.)
   ai_language: string // Preferred language for AI responses (empty = default)
   allow_web_tools_in_plan_mode: boolean // Allow WebFetch/WebSearch in plan mode without prompts
   waiting_sound: NotificationSound // Sound when session is waiting for input
   review_sound: NotificationSound // Sound when session finishes reviewing
+  http_server_enabled: boolean // Whether HTTP server is enabled
+  http_server_port: number // HTTP server port (default 3456)
+  http_server_token: string | null // Auth token for HTTP/WS access
+  http_server_auto_start: boolean // Auto-start HTTP server on launch
+  http_server_localhost_only: boolean // Bind to localhost only (more secure)
+  http_server_token_required: boolean // Require token for web access (default true)
+  auto_archive_on_pr_merged: boolean // Auto-archive worktrees when their PR is merged
+  show_keybinding_hints: boolean // Show keyboard shortcut hints at bottom of canvas views
+  debug_mode_enabled: boolean // Show debug panel in chat sessions
 }
 
 export type FileEditMode = 'inline' | 'external'
@@ -259,13 +301,26 @@ export const thinkingLevelOptions: { value: ThinkingLevel; label: string }[] = [
   { value: 'ultrathink', label: 'Ultrathink (32K)' },
 ]
 
-export type TerminalApp = 'terminal' | 'warp' | 'ghostty'
+export type TerminalApp =
+  | 'terminal'
+  | 'warp'
+  | 'ghostty'
+  | 'windows-terminal'
+  | 'powershell'
+  | 'cmd'
 
-export const terminalOptions: { value: TerminalApp; label: string }[] = [
-  { value: 'terminal', label: 'Terminal' },
-  { value: 'warp', label: 'Warp' },
-  { value: 'ghostty', label: 'Ghostty' },
-]
+export const terminalOptions: { value: TerminalApp; label: string }[] =
+  navigator.platform.startsWith('Win')
+    ? [
+        { value: 'windows-terminal', label: 'Windows Terminal' },
+        { value: 'powershell', label: 'PowerShell' },
+        { value: 'cmd', label: 'Command Prompt' },
+      ]
+    : [
+        { value: 'terminal', label: 'Terminal' },
+        { value: 'warp', label: 'Warp' },
+        { value: 'ghostty', label: 'Ghostty' },
+      ]
 
 export type EditorApp = 'vscode' | 'cursor' | 'xcode'
 
@@ -417,6 +472,8 @@ export const defaultPreferences: AppPreferences = {
   keybindings: DEFAULT_KEYBINDINGS,
   archive_retention_days: 30,
   session_grouping_enabled: true,
+  canvas_enabled: true,
+  canvas_only_mode: false,
   syntax_theme_dark: 'vitesse-black',
   syntax_theme_light: 'github-light',
   disable_thinking_in_non_plan_modes: true, // Default: only plan mode uses thinking
@@ -424,9 +481,19 @@ export const defaultPreferences: AppPreferences = {
   session_recap_model: 'haiku', // Default: haiku for fast recaps
   parallel_execution_prompt_enabled: false, // Default: disabled (experimental)
   magic_prompts: DEFAULT_MAGIC_PROMPTS,
+  magic_prompt_models: DEFAULT_MAGIC_PROMPT_MODELS,
   file_edit_mode: 'external',
   ai_language: '', // Default: empty (Claude's default behavior)
   allow_web_tools_in_plan_mode: true, // Default: enabled
   waiting_sound: 'none',
   review_sound: 'none',
+  http_server_enabled: false,
+  http_server_port: 3456,
+  http_server_token: null,
+  http_server_auto_start: false,
+  http_server_localhost_only: true, // Default to localhost-only for security
+  http_server_token_required: true, // Default: require token for security
+  auto_archive_on_pr_merged: true, // Default: enabled
+  show_keybinding_hints: true, // Default: enabled
+  debug_mode_enabled: false, // Default: disabled
 }

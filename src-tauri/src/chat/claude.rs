@@ -1,6 +1,7 @@
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
-use super::types::{ContentBlock, ThinkingLevel, ToolCall, UsageData};
+use super::types::{CompactMetadata, ContentBlock, ThinkingLevel, ToolCall, UsageData};
+use crate::http_server::EmitExt;
 use crate::projects::github_issues::{
     get_github_contexts_dir, get_worktree_issue_refs, get_worktree_pr_refs,
 };
@@ -113,6 +114,23 @@ struct PermissionDeniedEvent {
     denials: Vec<PermissionDenial>,
 }
 
+/// Payload for compacting-in-progress events sent to frontend
+/// Signals that context compaction has started
+#[derive(serde::Serialize, Clone)]
+struct CompactingEvent {
+    session_id: String,
+    worktree_id: String,
+}
+
+/// Payload for compaction-complete events sent to frontend
+/// Contains metadata about the compaction that occurred
+#[derive(serde::Serialize, Clone)]
+struct CompactedEvent {
+    session_id: String,
+    worktree_id: String,
+    metadata: CompactMetadata,
+}
+
 // =============================================================================
 // Detached Claude CLI execution
 // =============================================================================
@@ -209,6 +227,7 @@ fn build_claude_args(
         thinking_level
     };
 
+    // Thinking configuration via --settings (only thinking, no permissions to avoid overwriting)
     if let Some(level) = effective_thinking_level {
         let settings = if level.is_enabled() {
             r#"{"alwaysThinkingEnabled": true}"#
@@ -231,6 +250,15 @@ fn build_claude_args(
         }
     }
 
+    // Allow embedded CLI binaries without approval via --allowedTools
+    // Claude wraps paths with spaces in quotes, so the actual command is:
+    // "/Users/.../Application Support/.../gh-cli/gh" --version
+    // Use *gh-cli/gh* to match regardless of quoting
+    args.push("--allowedTools".to_string());
+    args.push("Bash(*gh-cli/gh*)".to_string());
+    args.push("--allowedTools".to_string());
+    args.push("Bash(*claude-cli/claude*)".to_string());
+
     // Build combined system prompt parts
     // Claude CLI only uses the LAST --append-system-prompt, so we must combine all prompts
     let mut system_prompt_parts: Vec<String> = Vec::new();
@@ -250,6 +278,27 @@ fn build_claude_args(
              In build/execute mode, use sub-agents in parallel for faster implementation."
                 .to_string(),
         );
+    }
+
+    // Embedded gh CLI path - tell Claude to use the app's bundled binary
+    let gh_binary = crate::gh_cli::config::resolve_gh_binary(app);
+    if gh_binary != std::path::PathBuf::from("gh") {
+        system_prompt_parts.push(format!(
+            "When running GitHub CLI commands, use the full path to the embedded binary: {}\n\
+             Do NOT use bare `gh` — always use the full path above.",
+            gh_binary.display()
+        ));
+    }
+
+    // Embedded Claude CLI path - tell Claude to use the app's bundled binary
+    if let Ok(claude_binary) = crate::claude_cli::get_cli_binary_path(app) {
+        if claude_binary.exists() {
+            system_prompt_parts.push(format!(
+                "When running Claude CLI commands, use the full path to the embedded binary: {}\n\
+                 Do NOT use bare `claude` — always use the full path above.",
+                claude_binary.display()
+            ));
+        }
     }
 
     // Collect all context files (issues and PRs) and concatenate into a single file
@@ -383,7 +432,8 @@ fn build_claude_args(
                         combined_content.push_str(&format!("- {} GitHub Issue(s)\n", issue_count));
                     }
                     if pr_count > 0 {
-                        combined_content.push_str(&format!("- {} GitHub Pull Request(s)\n", pr_count));
+                        combined_content
+                            .push_str(&format!("- {} GitHub Pull Request(s)\n", pr_count));
                     }
                     if saved_context_count > 0 {
                         combined_content
@@ -480,7 +530,7 @@ pub fn execute_claude_detached(
             worktree_id: worktree_id.to_string(),
             error: error_msg.clone(),
         };
-        let _ = app.emit("chat:error", &error_event);
+        let _ = app.emit_all("chat:error", &error_event);
         error_msg
     })?;
 
@@ -493,7 +543,7 @@ pub fn execute_claude_detached(
             worktree_id: worktree_id.to_string(),
             error: error_msg.clone(),
         };
-        let _ = app.emit("chat:error", &error_event);
+        let _ = app.emit_all("chat:error", &error_event);
         return Err(error_msg);
     }
 
@@ -533,7 +583,20 @@ pub fn execute_claude_detached(
         output_file,
         working_dir,
         &env_refs,
-    )?;
+    )
+    .map_err(|e| {
+        let error_msg = format!("Failed to start Claude CLI: {e}");
+        log::error!("{error_msg}");
+        let _ = app.emit_all(
+            "chat:error",
+            &ErrorEvent {
+                session_id: session_id.to_string(),
+                worktree_id: worktree_id.to_string(),
+                error: error_msg.clone(),
+            },
+        );
+        error_msg
+    })?;
 
     log::trace!("Detached Claude CLI spawned with PID: {pid}");
 
@@ -590,7 +653,6 @@ pub fn tail_claude_output(
     let mut claude_session_id = String::new();
     let mut tool_calls: Vec<ToolCall> = Vec::new();
     let mut content_blocks: Vec<ContentBlock> = Vec::new();
-    let mut current_parent_tool_use_id: Option<String> = None;
     let mut completed = false;
     let mut cancelled = false;
     let mut usage: Option<UsageData> = None;
@@ -647,9 +709,11 @@ pub fn tail_claude_output(
             }
 
             // Track parent_tool_use_id for sub-agent tool calls
-            if let Some(parent_id) = msg.get("parent_tool_use_id").and_then(|v| v.as_str()) {
-                current_parent_tool_use_id = Some(parent_id.to_string());
-            }
+            // Must reset to None for root-level messages, otherwise parallel Tasks get wrong parent
+            let current_parent_tool_use_id = msg
+                .get("parent_tool_use_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
 
             let msg_type = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
@@ -666,6 +730,11 @@ pub fn tail_claude_output(
                                         if let Some(text) =
                                             block.get("text").and_then(|v| v.as_str())
                                         {
+                                            // Skip CLI placeholder text emitted when extended
+                                            // thinking starts before any real text content
+                                            if text == "(no content)" {
+                                                continue;
+                                            }
                                             full_content.push_str(text);
                                             content_blocks.push(ContentBlock::Text {
                                                 text: text.to_string(),
@@ -677,7 +746,7 @@ pub fn tail_claude_output(
                                                 worktree_id: worktree_id.to_string(),
                                                 content: text.to_string(),
                                             };
-                                            if let Err(e) = app.emit("chat:chunk", &event) {
+                                            if let Err(e) = app.emit_all("chat:chunk", &event) {
                                                 log::error!("Failed to emit chunk: {e}");
                                             }
                                         }
@@ -719,7 +788,7 @@ pub fn tail_claude_output(
                                             input: input.clone(),
                                             parent_tool_use_id: current_parent_tool_use_id.clone(),
                                         };
-                                        if let Err(e) = app.emit("chat:tool_use", &event) {
+                                        if let Err(e) = app.emit_all("chat:tool_use", &event) {
                                             log::error!("Failed to emit tool_use: {e}");
                                         }
 
@@ -729,7 +798,9 @@ pub fn tail_claude_output(
                                             worktree_id: worktree_id.to_string(),
                                             tool_call_id: id.clone(),
                                         };
-                                        if let Err(e) = app.emit("chat:tool_block", &block_event) {
+                                        if let Err(e) =
+                                            app.emit_all("chat:tool_block", &block_event)
+                                        {
                                             log::error!("Failed to emit tool_block: {e}");
                                         }
 
@@ -744,7 +815,7 @@ pub fn tail_claude_output(
                                             }
                                             #[cfg(windows)]
                                             {
-                                                let _ = std::process::Command::new("taskkill")
+                                                let _ = crate::platform::silent_command("taskkill")
                                                     .args(["/F", "/PID", &pid.to_string()])
                                                     .output();
                                             }
@@ -754,7 +825,7 @@ pub fn tail_claude_output(
                                                 session_id: session_id.to_string(),
                                                 worktree_id: worktree_id.to_string(),
                                             };
-                                            if let Err(e) = app.emit("chat:done", &done_event) {
+                                            if let Err(e) = app.emit_all("chat:done", &done_event) {
                                                 log::error!("Failed to emit done event: {e}");
                                             }
 
@@ -782,7 +853,7 @@ pub fn tail_claude_output(
                                                 worktree_id: worktree_id.to_string(),
                                                 content: thinking.to_string(),
                                             };
-                                            if let Err(e) = app.emit("chat:thinking", &event) {
+                                            if let Err(e) = app.emit_all("chat:thinking", &event) {
                                                 log::error!("Failed to emit thinking: {e}");
                                             }
                                         }
@@ -823,7 +894,7 @@ pub fn tail_claude_output(
                                         tool_use_id: tool_id.to_string(),
                                         output: output.to_string(),
                                     };
-                                    if let Err(e) = app.emit("chat:tool_result", &event) {
+                                    if let Err(e) = app.emit_all("chat:tool_result", &event) {
                                         log::error!("Failed to emit tool_result: {e}");
                                     }
                                 }
@@ -919,7 +990,7 @@ pub fn tail_claude_output(
                                     worktree_id: worktree_id.to_string(),
                                     denials: denial_events,
                                 };
-                                if let Err(e) = app.emit("chat:permission_denied", &event) {
+                                if let Err(e) = app.emit_all("chat:permission_denied", &event) {
                                     log::error!("Failed to emit permission_denied: {e}");
                                 }
                             }
@@ -928,6 +999,37 @@ pub fn tail_claude_output(
 
                     completed = true;
                     log::trace!("Received result message - Claude CLI completed");
+                }
+                "system" => {
+                    let subtype = msg.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
+                    if subtype == "compact_boundary" {
+                        log::trace!("Detected compact_boundary system message");
+
+                        // Signal UI that compaction is in progress
+                        let compacting_event = CompactingEvent {
+                            session_id: session_id.to_string(),
+                            worktree_id: worktree_id.to_string(),
+                        };
+                        if let Err(e) = app.emit_all("chat:compacting", &compacting_event) {
+                            log::error!("Failed to emit compacting: {e}");
+                        }
+
+                        // Emit compacted event with metadata if available
+                        if let Some(metadata_val) = msg.get("compactMetadata") {
+                            if let Ok(metadata) =
+                                serde_json::from_value::<CompactMetadata>(metadata_val.clone())
+                            {
+                                let compacted_event = CompactedEvent {
+                                    session_id: session_id.to_string(),
+                                    worktree_id: worktree_id.to_string(),
+                                    metadata,
+                                };
+                                if let Err(e) = app.emit_all("chat:compacted", &compacted_event) {
+                                    log::error!("Failed to emit compacted: {e}");
+                                }
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -993,7 +1095,7 @@ pub fn tail_claude_output(
             session_id: session_id.to_string(),
             worktree_id: worktree_id.to_string(),
         };
-        if let Err(e) = app.emit("chat:done", &done_event) {
+        if let Err(e) = app.emit_all("chat:done", &done_event) {
             log::error!("Failed to emit done event: {e}");
         }
     }

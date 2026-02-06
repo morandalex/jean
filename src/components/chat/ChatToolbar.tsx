@@ -1,16 +1,24 @@
 import { memo, useCallback, useState } from 'react'
+import { getModifierSymbol, isMacOS } from '@/lib/platform'
 import { toast } from 'sonner'
-import { gitPull, gitPush, triggerImmediateGitPoll } from '@/services/git-status'
+import {
+  gitPull,
+  gitPush,
+  triggerImmediateGitPoll,
+  fetchWorktreesStatus,
+} from '@/services/git-status'
 import { useChatStore } from '@/store/chat-store'
 import {
   ArrowDown,
+  ArrowDownToLine,
   ArrowUp,
+  ArrowUpToLine,
   BookmarkPlus,
   Brain,
   ChevronDown,
   CircleDot,
-  Clock,
   ClipboardList,
+  ExternalLink,
   Eye,
   FolderOpen,
   GitBranch,
@@ -20,11 +28,13 @@ import {
   Hammer,
   MoreHorizontal,
   Pencil,
+  Search,
   Send,
   Sparkles,
   Wand2,
   Zap,
 } from 'lucide-react'
+import { openUrl } from '@tauri-apps/plugin-opener'
 import { Kbd } from '@/components/ui/kbd'
 import {
   Select,
@@ -53,10 +63,15 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { Markdown } from '@/components/ui/markdown'
 import { cn } from '@/lib/utils'
 import type { ClaudeModel } from '@/store/chat-store'
 import type { ThinkingLevel, ExecutionMode } from '@/types/chat'
-import type { PrDisplayStatus, CheckStatus } from '@/types/pr-status'
+import type {
+  PrDisplayStatus,
+  CheckStatus,
+  MergeableStatus,
+} from '@/types/pr-status'
 import type { DiffRequest } from '@/types/git-diff'
 import type {
   LoadedIssueContext,
@@ -82,11 +97,11 @@ const THINKING_LEVEL_OPTIONS: {
   label: string
   tokens: string
 }[] = [
-    { value: 'off', label: 'Off', tokens: 'Disabled' },
-    { value: 'think', label: 'Think', tokens: '4K' },
-    { value: 'megathink', label: 'Megathink', tokens: '10K' },
-    { value: 'ultrathink', label: 'Ultrathink', tokens: '32K' },
-  ]
+  { value: 'off', label: 'Off', tokens: 'Disabled' },
+  { value: 'think', label: 'Think', tokens: '4K' },
+  { value: 'megathink', label: 'Megathink', tokens: '10K' },
+  { value: 'ultrathink', label: 'Ultrathink', tokens: '32K' },
+]
 
 /** Get display label and color for PR status */
 function getPrStatusDisplay(status: PrDisplayStatus): {
@@ -147,7 +162,6 @@ interface ChatToolbarProps {
   selectedModel: ClaudeModel
   selectedThinkingLevel: ThinkingLevel
   thinkingOverrideActive: boolean // True when thinking is disabled in build/yolo due to preference
-  queuedMessageCount: number
 
   // Git state
   hasBranchUpdates: boolean
@@ -164,6 +178,7 @@ interface ChatToolbarProps {
   prNumber: number | undefined
   displayStatus: PrDisplayStatus | undefined
   checkStatus: CheckStatus | undefined
+  mergeableStatus: MergeableStatus | undefined
 
   // Shortcuts
   magicModalShortcut: string
@@ -171,6 +186,7 @@ interface ChatToolbarProps {
   // Worktree info
   activeWorktreePath: string | undefined
   worktreeId: string | null
+  projectId: string | undefined
 
   // Issue/PR/Saved context
   loadedIssueContexts: LoadedIssueContext[]
@@ -182,10 +198,14 @@ interface ChatToolbarProps {
   onSaveContext: () => void
   onLoadContext: () => void
   onCommit: () => void
+  onCommitAndPush: () => void
   onOpenPr: () => void
   onReview: () => void
+  onCheckoutPr: () => void
   onMerge: () => void
-  isBaseSession: boolean
+  onResolvePrConflicts: () => void
+  onResolveConflicts: () => void
+  onInvestigate: () => void
   hasOpenPr: boolean
   onSetDiffRequest: (request: DiffRequest) => void
   onModelChange: (model: ClaudeModel) => void
@@ -207,7 +227,6 @@ export const ChatToolbar = memo(function ChatToolbar({
   selectedModel,
   selectedThinkingLevel,
   thinkingOverrideActive,
-  queuedMessageCount,
   hasBranchUpdates,
   behindCount,
   aheadCount,
@@ -220,9 +239,11 @@ export const ChatToolbar = memo(function ChatToolbar({
   prNumber,
   displayStatus,
   checkStatus,
+  mergeableStatus,
   magicModalShortcut,
   activeWorktreePath,
   worktreeId,
+  projectId,
   loadedIssueContexts,
   loadedPRContexts,
   attachedSavedContexts,
@@ -230,10 +251,14 @@ export const ChatToolbar = memo(function ChatToolbar({
   onSaveContext,
   onLoadContext,
   onCommit,
+  onCommitAndPush,
   onOpenPr,
   onReview,
+  onCheckoutPr,
   onMerge,
-  isBaseSession,
+  onResolvePrConflicts,
+  onResolveConflicts,
+  onInvestigate,
   hasOpenPr,
   onSetDiffRequest,
   onModelChange,
@@ -256,40 +281,60 @@ export const ChatToolbar = memo(function ChatToolbar({
     [onThinkingLevelChange]
   )
 
-  const [isPulling, setIsPulling] = useState(false)
+  const loadingOperation = useChatStore(state =>
+    worktreeId ? (state.worktreeLoadingOperations[worktreeId] ?? null) : null
+  )
+  const isPulling = loadingOperation === 'pull'
+  const isPushing = loadingOperation === 'push'
+
   const handlePullClick = useCallback(async () => {
     if (!activeWorktreePath || !worktreeId) return
-    setIsPulling(true)
     const { setWorktreeLoading, clearWorktreeLoading } = useChatStore.getState()
     setWorktreeLoading(worktreeId, 'pull')
     const toastId = toast.loading('Pulling changes...')
     try {
       await gitPull(activeWorktreePath, baseBranch)
       triggerImmediateGitPoll()
+      if (projectId) fetchWorktreesStatus(projectId)
       toast.success('Changes pulled', { id: toastId })
     } catch (error) {
-      toast.error(`Pull failed: ${error}`, { id: toastId })
+      const errorStr = String(error)
+      if (errorStr.includes('Merge conflicts in:')) {
+        toast.warning('Pull resulted in conflicts', {
+          id: toastId,
+          description: 'Opening conflict resolution...',
+        })
+        onResolveConflicts()
+      } else {
+        toast.error(`Pull failed: ${errorStr}`, { id: toastId })
+      }
     } finally {
-      setIsPulling(false)
       clearWorktreeLoading(worktreeId)
     }
-  }, [activeWorktreePath, baseBranch])
+  }, [
+    activeWorktreePath,
+    baseBranch,
+    worktreeId,
+    projectId,
+    onResolveConflicts,
+  ])
 
-  const [isPushing, setIsPushing] = useState(false)
   const handlePushClick = useCallback(async () => {
-    if (!activeWorktreePath) return
-    setIsPushing(true)
+    if (!activeWorktreePath || !worktreeId) return
+    const { setWorktreeLoading, clearWorktreeLoading } = useChatStore.getState()
+    setWorktreeLoading(worktreeId, 'push')
     const toastId = toast.loading('Pushing changes...')
     try {
-      await gitPush(activeWorktreePath)
+      await gitPush(activeWorktreePath, prNumber)
       triggerImmediateGitPoll()
+      if (projectId) fetchWorktreesStatus(projectId)
       toast.success('Changes pushed', { id: toastId })
     } catch (error) {
       toast.error(`Push failed: ${error}`, { id: toastId })
     } finally {
-      setIsPushing(false)
+      clearWorktreeLoading(worktreeId)
     }
-  }, [activeWorktreePath, baseBranch, worktreeId])
+  }, [activeWorktreePath, worktreeId, projectId, prNumber])
 
   const handleUncommittedDiffClick = useCallback(() => {
     onSetDiffRequest({
@@ -320,8 +365,17 @@ export const ChatToolbar = memo(function ChatToolbar({
     async (ctx: LoadedIssueContext) => {
       if (!worktreeId || !activeWorktreePath) return
       try {
-        const content = await getIssueContextContent(worktreeId, ctx.number, activeWorktreePath)
-        setViewingContext({ type: 'issue', number: ctx.number, title: ctx.title, content })
+        const content = await getIssueContextContent(
+          worktreeId,
+          ctx.number,
+          activeWorktreePath
+        )
+        setViewingContext({
+          type: 'issue',
+          number: ctx.number,
+          title: ctx.title,
+          content,
+        })
       } catch (error) {
         toast.error(`Failed to load context: ${error}`)
       }
@@ -333,8 +387,17 @@ export const ChatToolbar = memo(function ChatToolbar({
     async (ctx: LoadedPullRequestContext) => {
       if (!worktreeId || !activeWorktreePath) return
       try {
-        const content = await getPRContextContent(worktreeId, ctx.number, activeWorktreePath)
-        setViewingContext({ type: 'pr', number: ctx.number, title: ctx.title, content })
+        const content = await getPRContextContent(
+          worktreeId,
+          ctx.number,
+          activeWorktreePath
+        )
+        setViewingContext({
+          type: 'pr',
+          number: ctx.number,
+          title: ctx.title,
+          content,
+        })
       } catch (error) {
         toast.error(`Failed to load context: ${error}`)
       }
@@ -384,73 +447,129 @@ export const ChatToolbar = memo(function ChatToolbar({
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-56">
-            {/* Core section */}
-            <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
-              Core
+            {/* Context section */}
+            <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              Context
             </div>
             <DropdownMenuItem onClick={onSaveContext}>
               <BookmarkPlus className="h-4 w-4" />
               Save Context
+              <span className="ml-auto text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                S
+              </span>
             </DropdownMenuItem>
             <DropdownMenuItem onClick={onLoadContext}>
               <FolderOpen className="h-4 w-4" />
               Load Context
-              {(loadedIssueCount > 0 || loadedPRCount > 0 || loadedContextCount > 0) && (
-                <span className="ml-auto text-xs text-muted-foreground">
-                  {loadedIssueCount + loadedPRCount + loadedContextCount} loaded
-                </span>
-              )}
+              <span className="ml-auto text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                L
+              </span>
             </DropdownMenuItem>
 
             <DropdownMenuSeparator />
 
-            {/* Git section */}
-            <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
-              Git
+            {/* Commit section */}
+            <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              Commit
             </div>
             <DropdownMenuItem onClick={onCommit}>
               <GitCommitHorizontal className="h-4 w-4" />
               Commit
+              <span className="ml-auto text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                C
+              </span>
             </DropdownMenuItem>
+            <DropdownMenuItem onClick={onCommitAndPush}>
+              <GitCommitHorizontal className="h-4 w-4" />
+              Commit & Push
+              <span className="ml-auto text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                P
+              </span>
+            </DropdownMenuItem>
+
+            <DropdownMenuSeparator />
+
+            {/* Sync section */}
+            <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              Sync
+            </div>
+            <DropdownMenuItem onClick={handlePullClick}>
+              <ArrowDownToLine className="h-4 w-4" />
+              Pull
+              <span className="ml-auto text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                D
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={handlePushClick}>
+              <ArrowUpToLine className="h-4 w-4" />
+              Push
+              <span className="ml-auto text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                U
+              </span>
+            </DropdownMenuItem>
+
+            <DropdownMenuSeparator />
+
+            {/* Pull Request section */}
+            <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              Pull Request
+            </div>
             <DropdownMenuItem onClick={onOpenPr}>
               <GitPullRequest className="h-4 w-4" />
-              Open PR
+              {hasOpenPr ? 'Open' : 'Create'}
+              <span className="ml-auto text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                O
+              </span>
             </DropdownMenuItem>
             <DropdownMenuItem onClick={onReview}>
               <Eye className="h-4 w-4" />
               Review
+              <span className="ml-auto text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                R
+              </span>
             </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={onMerge}
-              disabled={isBaseSession || hasOpenPr}
-            >
+            <DropdownMenuItem onClick={onCheckoutPr}>
+              <GitBranch className="h-4 w-4" />
+              Checkout
+              <span className="ml-auto text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                K
+              </span>
+            </DropdownMenuItem>
+
+            <DropdownMenuSeparator />
+
+            {/* Branch section */}
+            <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              Branch
+            </div>
+            <DropdownMenuItem onClick={onMerge}>
               <GitMerge className="h-4 w-4" />
               Merge to Base
+              <span className="ml-auto text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                M
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={onResolveConflicts}>
+              <GitMerge className="h-4 w-4" />
+              Resolve Conflicts
+              <span className="ml-auto text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                F
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={onInvestigate}>
+              <Search className="h-4 w-4" />
+              Investigate Context
+              <span className="ml-auto text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                I
+              </span>
             </DropdownMenuItem>
 
             {/* Git stats section - conditional */}
-            {(hasBranchUpdates ||
-              uncommittedAdded > 0 ||
+            {(uncommittedAdded > 0 ||
               uncommittedRemoved > 0 ||
               branchDiffAdded > 0 ||
               branchDiffRemoved > 0 ||
               prUrl) && <DropdownMenuSeparator />}
-
-            {/* Pull button */}
-            {hasBranchUpdates && (
-              <DropdownMenuItem onClick={handlePullClick} disabled={isPulling}>
-                <ArrowDown className="h-4 w-4" />
-                Pull {behindCount} commit{behindCount === 1 ? '' : 's'}
-              </DropdownMenuItem>
-            )}
-
-            {/* Push button */}
-            {aheadCount > 0 && (
-              <DropdownMenuItem onClick={handlePushClick} disabled={isPushing}>
-                <ArrowUp className="h-4 w-4" />
-                Push {aheadCount} commit{aheadCount === 1 ? '' : 's'}
-              </DropdownMenuItem>
-            )}
 
             {/* Uncommitted diff */}
             {(uncommittedAdded > 0 || uncommittedRemoved > 0) && (
@@ -544,8 +663,8 @@ export const ChatToolbar = memo(function ChatToolbar({
                   {thinkingOverrideActive
                     ? 'Off'
                     : THINKING_LEVEL_OPTIONS.find(
-                      o => o.value === selectedThinkingLevel
-                    )?.label}
+                        o => o.value === selectedThinkingLevel
+                      )?.label}
                 </span>
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent>
@@ -604,17 +723,6 @@ export const ChatToolbar = memo(function ChatToolbar({
                 </DropdownMenuRadioGroup>
               </DropdownMenuSubContent>
             </DropdownMenuSub>
-
-            {/* Queue indicator */}
-            {queuedMessageCount > 0 && (
-              <>
-                <DropdownMenuSeparator />
-                <div className="flex items-center gap-2 px-2 py-1.5 text-sm text-muted-foreground">
-                  <Clock className="h-4 w-4" />
-                  <span>{queuedMessageCount} queued</span>
-                </div>
-              </>
-            )}
           </DropdownMenuContent>
         </DropdownMenu>
 
@@ -635,7 +743,9 @@ export const ChatToolbar = memo(function ChatToolbar({
         </button>
 
         {/* Issue/PR/Context dropdown - desktop only */}
-        {(loadedIssueCount > 0 || loadedPRCount > 0 || loadedContextCount > 0) && (
+        {(loadedIssueCount > 0 ||
+          loadedPRCount > 0 ||
+          loadedContextCount > 0) && (
           <>
             <div className="hidden @md:block h-4 w-px bg-border/50" />
             <DropdownMenu>
@@ -648,8 +758,11 @@ export const ChatToolbar = memo(function ChatToolbar({
                   <span>
                     {loadedIssueCount > 0 &&
                       `${loadedIssueCount} Issue${loadedIssueCount > 1 ? 's' : ''}`}
-                    {loadedIssueCount > 0 && (loadedPRCount > 0 || loadedContextCount > 0) && ', '}
-                    {loadedPRCount > 0 && `${loadedPRCount} PR${loadedPRCount > 1 ? 's' : ''}`}
+                    {loadedIssueCount > 0 &&
+                      (loadedPRCount > 0 || loadedContextCount > 0) &&
+                      ', '}
+                    {loadedPRCount > 0 &&
+                      `${loadedPRCount} PR${loadedPRCount > 1 ? 's' : ''}`}
                     {loadedPRCount > 0 && loadedContextCount > 0 && ', '}
                     {loadedContextCount > 0 &&
                       `${loadedContextCount} Context${loadedContextCount > 1 ? 's' : ''}`}
@@ -664,12 +777,26 @@ export const ChatToolbar = memo(function ChatToolbar({
                     <DropdownMenuLabel className="text-xs text-muted-foreground">
                       Issues
                     </DropdownMenuLabel>
-                    {loadedIssueContexts.map((ctx) => (
-                      <DropdownMenuItem key={ctx.number} onClick={() => handleViewIssue(ctx)}>
+                    {loadedIssueContexts.map(ctx => (
+                      <DropdownMenuItem
+                        key={ctx.number}
+                        onClick={() => handleViewIssue(ctx)}
+                      >
                         <CircleDot className="h-4 w-4 text-green-500" />
                         <span className="truncate">
                           #{ctx.number} {ctx.title}
                         </span>
+                        <button
+                          className="ml-auto shrink-0 rounded p-0.5 hover:bg-accent"
+                          onClick={e => {
+                            e.stopPropagation()
+                            openUrl(
+                              `https://github.com/${ctx.repoOwner}/${ctx.repoName}/issues/${ctx.number}`
+                            )
+                          }}
+                        >
+                          <ExternalLink className="h-3.5 w-3.5 opacity-60" />
+                        </button>
                       </DropdownMenuItem>
                     ))}
                   </>
@@ -678,16 +805,32 @@ export const ChatToolbar = memo(function ChatToolbar({
                 {/* PRs section */}
                 {loadedPRContexts.length > 0 && (
                   <>
-                    {loadedIssueContexts.length > 0 && <DropdownMenuSeparator />}
+                    {loadedIssueContexts.length > 0 && (
+                      <DropdownMenuSeparator />
+                    )}
                     <DropdownMenuLabel className="text-xs text-muted-foreground">
                       Pull Requests
                     </DropdownMenuLabel>
-                    {loadedPRContexts.map((ctx) => (
-                      <DropdownMenuItem key={ctx.number} onClick={() => handleViewPR(ctx)}>
+                    {loadedPRContexts.map(ctx => (
+                      <DropdownMenuItem
+                        key={ctx.number}
+                        onClick={() => handleViewPR(ctx)}
+                      >
                         <GitPullRequest className="h-4 w-4 text-green-500" />
                         <span className="truncate">
                           #{ctx.number} {ctx.title}
                         </span>
+                        <button
+                          className="ml-auto shrink-0 rounded p-0.5 hover:bg-accent"
+                          onClick={e => {
+                            e.stopPropagation()
+                            openUrl(
+                              `https://github.com/${ctx.repoOwner}/${ctx.repoName}/pull/${ctx.number}`
+                            )
+                          }}
+                        >
+                          <ExternalLink className="h-3.5 w-3.5 opacity-60" />
+                        </button>
                       </DropdownMenuItem>
                     ))}
                   </>
@@ -696,13 +839,12 @@ export const ChatToolbar = memo(function ChatToolbar({
                 {/* Saved contexts section */}
                 {attachedSavedContexts.length > 0 && (
                   <>
-                    {(loadedIssueContexts.length > 0 || loadedPRContexts.length > 0) && (
-                      <DropdownMenuSeparator />
-                    )}
+                    {(loadedIssueContexts.length > 0 ||
+                      loadedPRContexts.length > 0) && <DropdownMenuSeparator />}
                     <DropdownMenuLabel className="text-xs text-muted-foreground">
                       Contexts
                     </DropdownMenuLabel>
-                    {attachedSavedContexts.map((ctx) => (
+                    {attachedSavedContexts.map(ctx => (
                       <DropdownMenuItem
                         key={ctx.slug}
                         onClick={() => handleViewSavedContext(ctx)}
@@ -827,6 +969,22 @@ export const ChatToolbar = memo(function ChatToolbar({
           </>
         )}
 
+        {/* PR conflicts indicator - desktop only */}
+        {mergeableStatus === 'conflicting' && (
+          <>
+            <div className="hidden @md:block h-4 w-px bg-border/50" />
+            <button
+              type="button"
+              className="hidden @md:flex h-8 items-center gap-1.5 px-3 text-sm text-amber-600 dark:text-amber-400 transition-colors cursor-pointer hover:bg-muted/80"
+              title="PR has merge conflicts — click to resolve"
+              onClick={onResolvePrConflicts}
+            >
+              <GitMerge className="h-3 w-3" />
+              <span>Conflicts</span>
+            </button>
+          </>
+        )}
+
         {/* Divider - desktop only */}
         <div className="hidden @md:block h-4 w-px bg-border/50" />
 
@@ -861,8 +1019,8 @@ export const ChatToolbar = memo(function ChatToolbar({
               className={cn(
                 'hidden @md:flex h-8 items-center gap-1.5 px-3 text-sm text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground disabled:pointer-events-none disabled:opacity-50',
                 selectedThinkingLevel !== 'off' &&
-                !thinkingOverrideActive &&
-                'rounded-md border border-purple-500/50 bg-purple-500/10 text-purple-700 dark:border-purple-400/40 dark:bg-purple-500/10 dark:text-purple-400'
+                  !thinkingOverrideActive &&
+                  'border border-purple-500/50 bg-purple-500/10 text-purple-700 dark:border-purple-400/40 dark:bg-purple-500/10 dark:text-purple-400'
               )}
               title={
                 thinkingOverrideActive
@@ -875,8 +1033,8 @@ export const ChatToolbar = memo(function ChatToolbar({
                 {thinkingOverrideActive
                   ? 'Off'
                   : THINKING_LEVEL_OPTIONS.find(
-                    o => o.value === selectedThinkingLevel
-                  )?.label}
+                      o => o.value === selectedThinkingLevel
+                    )?.label}
               </span>
               <ChevronDown className="h-3 w-3 opacity-50" />
             </button>
@@ -911,9 +1069,9 @@ export const ChatToolbar = memo(function ChatToolbar({
               className={cn(
                 'hidden @md:flex h-8 items-center gap-1.5 px-3 text-sm text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground disabled:pointer-events-none disabled:opacity-50',
                 executionMode === 'plan' &&
-                'rounded-md border border-yellow-600/50 bg-yellow-500/10 text-yellow-700 dark:border-yellow-500/40 dark:bg-yellow-500/10 dark:text-yellow-400',
+                  'border border-yellow-600/50 bg-yellow-500/10 text-yellow-700 dark:border-yellow-500/40 dark:bg-yellow-500/10 dark:text-yellow-400',
                 executionMode === 'yolo' &&
-                'rounded-md border border-red-500/50 bg-red-500/10 text-red-600 dark:border-red-400/40 dark:text-red-400'
+                  'border border-red-500/50 bg-red-500/10 text-red-600 dark:border-red-400/40 dark:text-red-400'
               )}
               title={`${executionMode.charAt(0).toUpperCase() + executionMode.slice(1)} mode (Shift+Tab to cycle)`}
             >
@@ -958,17 +1116,6 @@ export const ChatToolbar = memo(function ChatToolbar({
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {/* Queue indicator - desktop only */}
-        {queuedMessageCount > 0 && (
-          <>
-            <div className="hidden @md:block h-4 w-px bg-border/50" />
-            <div className="hidden @md:flex h-8 items-center gap-1.5 px-2 text-sm text-muted-foreground">
-              <Clock className="h-3 w-3" />
-              <span>{queuedMessageCount} queued</span>
-            </div>
-          </>
-        )}
-
         {/* Divider */}
         <div className="h-4 w-px bg-border/50" />
 
@@ -978,11 +1125,11 @@ export const ChatToolbar = memo(function ChatToolbar({
             type="button"
             onClick={onCancel}
             className="flex h-8 items-center justify-center gap-1.5 rounded-r-lg px-3 text-sm transition-colors bg-primary text-primary-foreground hover:bg-primary/90"
-            title="Cancel (Cmd+Option+Backspace)"
+            title={`Cancel (${isMacOS ? `${getModifierSymbol()}+Option+Backspace` : 'Ctrl+Alt+Backspace'})`}
           >
             <span>Cancel</span>
             <Kbd className="ml-0.5 h-4 text-[10px] bg-primary-foreground/20 text-primary-foreground">
-              {navigator.platform.includes('Mac') ? '⌘⌥⌫' : 'Ctrl+Alt+⌫'}
+              {isMacOS ? `${getModifierSymbol()}⌥⌫` : 'Ctrl+Alt+⌫'}
             </Kbd>
           </button>
         ) : (
@@ -1032,9 +1179,7 @@ export const ChatToolbar = memo(function ChatToolbar({
               </DialogTitle>
             </DialogHeader>
             <ScrollArea className="flex-1 min-h-0">
-              <pre className="text-xs font-mono whitespace-pre-wrap p-4 bg-muted rounded-md">
-                {viewingContext.content}
-              </pre>
+              <Markdown className="p-4">{viewingContext.content}</Markdown>
             </ScrollArea>
           </DialogContent>
         </Dialog>

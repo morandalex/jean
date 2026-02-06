@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '@/lib/transport'
 import { toast } from 'sonner'
 import { Textarea } from '@/components/ui/textarea'
 import { Kbd } from '@/components/ui/kbd'
@@ -19,22 +19,13 @@ import {
 } from './FileMentionPopover'
 import { SlashPopover, type SlashPopoverHandle } from './SlashPopover'
 
-/** Maximum image size in bytes (10MB) */
-const MAX_IMAGE_SIZE = 10 * 1024 * 1024
+import { MAX_IMAGE_SIZE, ALLOWED_IMAGE_TYPES } from './image-constants'
 
 /** Maximum text file size in bytes (10MB) */
 const MAX_TEXT_SIZE = 10 * 1024 * 1024
 
 /** Threshold for saving pasted text as file (500 chars) */
 const TEXT_PASTE_THRESHOLD = 500
-
-/** Allowed MIME types for pasted images */
-const ALLOWED_IMAGE_TYPES = [
-  'image/png',
-  'image/jpeg',
-  'image/gif',
-  'image/webp',
-]
 
 interface ChatInputProps {
   activeSessionId: string | undefined
@@ -86,7 +77,9 @@ export const ChatInput = memo(function ChatInput({
     top: number
     left: number
   } | null>(null)
-  const [slashTriggerIndex, setSlashTriggerIndex] = useState<number | null>(null)
+  const [slashTriggerIndex, setSlashTriggerIndex] = useState<number | null>(
+    null
+  )
 
   // Refs to expose navigation methods from popovers
   const fileMentionHandleRef = useRef<FileMentionPopoverHandle | null>(null)
@@ -336,7 +329,10 @@ export const ChatInput = memo(function ChatInput({
 
       // When file mention popover is open, handle navigation
       if (fileMentionOpen) {
-        console.log('[ChatInput] File mention popover open, handling key:', e.key)
+        console.log(
+          '[ChatInput] File mention popover open, handling key:',
+          e.key
+        )
         switch (e.key) {
           case 'ArrowDown':
             e.preventDefault()
@@ -351,7 +347,9 @@ export const ChatInput = memo(function ChatInput({
           case 'Enter':
           case 'Tab':
             e.preventDefault()
-            console.log('[ChatInput] Calling fileMentionHandleRef.selectCurrent()')
+            console.log(
+              '[ChatInput] Calling fileMentionHandleRef.selectCurrent()'
+            )
             fileMentionHandleRef.current?.selectCurrent()
             return
           case 'Escape':
@@ -379,7 +377,9 @@ export const ChatInput = memo(function ChatInput({
           case 'Enter':
           case 'Tab':
             e.preventDefault()
-            console.log('[ChatInput] Calling slashPopoverHandleRef.selectCurrent()')
+            console.log(
+              '[ChatInput] Calling slashPopoverHandleRef.selectCurrent()'
+            )
             slashPopoverHandleRef.current?.selectCurrent()
             return
           case 'Escape':
@@ -423,7 +423,14 @@ export const ChatInput = memo(function ChatInput({
       }
       // Shift+Enter adds a new line (default behavior)
     },
-    [activeSessionId, fileMentionOpen, slashPopoverOpen, isSending, onCancel, onSubmit]
+    [
+      activeSessionId,
+      fileMentionOpen,
+      slashPopoverOpen,
+      isSending,
+      onCancel,
+      onSubmit,
+    ]
   )
 
   // Handle paste events

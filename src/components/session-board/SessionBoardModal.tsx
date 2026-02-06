@@ -9,13 +9,18 @@ import { SessionBoardView } from './SessionBoardView'
 
 export function SessionBoardModal() {
   const sessionBoardProjectId = useUIStore(state => state.sessionBoardProjectId)
-  const closeSessionBoardModal = useUIStore(state => state.closeSessionBoardModal)
+  const closeSessionBoardModal = useUIStore(
+    state => state.closeSessionBoardModal
+  )
 
   const isOpen = sessionBoardProjectId !== null
 
   return (
-    <Dialog open={isOpen} onOpenChange={open => !open && closeSessionBoardModal()}>
-      <DialogContent className="!max-w-[calc(100vw-2rem)] w-full h-[calc(100vh-2rem)] flex flex-col">
+    <Dialog
+      open={isOpen}
+      onOpenChange={open => !open && closeSessionBoardModal()}
+    >
+      <DialogContent className="!w-[90vw] !max-w-[90vw] !h-[85vh] !max-h-[85vh] flex flex-col overflow-hidden">
         <DialogHeader>
           <DialogTitle>Session Board</DialogTitle>
         </DialogHeader>

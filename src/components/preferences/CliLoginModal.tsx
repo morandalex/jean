@@ -7,7 +7,10 @@
  */
 
 import { useCallback, useEffect, useRef, useMemo } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '@/lib/transport'
+import { useQueryClient } from '@tanstack/react-query'
+import { ghCliQueryKeys } from '@/services/gh-cli'
+import { githubQueryKeys } from '@/services/github'
 import {
   Dialog,
   DialogContent,
@@ -43,7 +46,12 @@ interface CliLoginModalContentProps {
   onClose: () => void
 }
 
-function CliLoginModalContent({ cliType, command, onClose }: CliLoginModalContentProps) {
+function CliLoginModalContent({
+  cliType,
+  command,
+  onClose,
+}: CliLoginModalContentProps) {
+  const queryClient = useQueryClient()
   const initialized = useRef(false)
   const observerRef = useRef<ResizeObserver | null>(null)
   const cliName = cliType === 'claude' ? 'Claude CLI' : 'GitHub CLI'
@@ -55,7 +63,12 @@ function CliLoginModalContent({ cliType, command, onClose }: CliLoginModalConten
     return id
   }, [])
 
-  console.log('[CliLoginModal] Render - terminalId:', terminalId, 'command:', command)
+  console.log(
+    '[CliLoginModal] Render - terminalId:',
+    terminalId,
+    'command:',
+    command
+  )
 
   // Use a synthetic worktreeId for CLI login (not associated with any real worktree)
   const { initTerminal, fit } = useTerminal({
@@ -68,7 +81,12 @@ function CliLoginModalContent({ cliType, command, onClose }: CliLoginModalConten
   // Use callback ref to detect when container is mounted (Dialog uses portal)
   const containerCallbackRef = useCallback(
     (container: HTMLDivElement | null) => {
-      console.log('[CliLoginModal] containerCallbackRef called, container:', !!container, 'initialized:', initialized.current)
+      console.log(
+        '[CliLoginModal] containerCallbackRef called, container:',
+        !!container,
+        'initialized:',
+        initialized.current
+      )
 
       // Cleanup previous observer if any
       if (observerRef.current) {
@@ -80,7 +98,12 @@ function CliLoginModalContent({ cliType, command, onClose }: CliLoginModalConten
 
       const observer = new ResizeObserver(entries => {
         const entry = entries[0]
-        console.log('[CliLoginModal] ResizeObserver fired, width:', entry?.contentRect.width, 'initialized:', initialized.current)
+        console.log(
+          '[CliLoginModal] ResizeObserver fired, width:',
+          entry?.contentRect.width,
+          'initialized:',
+          initialized.current
+        )
 
         if (!entry || entry.contentRect.width === 0) {
           console.log('[CliLoginModal] No entry or width=0, skipping')
@@ -129,10 +152,17 @@ function CliLoginModalContent({ cliType, command, onClose }: CliLoginModalConten
         }
         // Dispose xterm instance
         disposeTerminal(terminalId)
+
+        // Invalidate caches so views auto-refetch after login
+        if (cliType === 'gh') {
+          queryClient.invalidateQueries({ queryKey: ghCliQueryKeys.auth() })
+          queryClient.invalidateQueries({ queryKey: githubQueryKeys.all })
+        }
+
         onClose()
       }
     },
-    [terminalId, onClose]
+    [terminalId, onClose, cliType, queryClient]
   )
 
   return (

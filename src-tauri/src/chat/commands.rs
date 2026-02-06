@@ -1,6 +1,6 @@
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager};
@@ -15,9 +15,11 @@ use super::storage::{
 };
 use super::types::{
     AllSessionsEntry, AllSessionsResponse, ChatMessage, ClaudeContext, MessageRole, RunStatus,
-    Session, ThinkingLevel, WorktreeSessions,
+    Session, SessionDigest, ThinkingLevel, WorktreeSessions,
 };
 use crate::claude_cli::get_cli_binary_path;
+use crate::http_server::EmitExt;
+use crate::platform::silent_command;
 use crate::projects::storage::load_projects_data;
 use crate::projects::types::SessionType;
 
@@ -74,6 +76,16 @@ pub async fn get_sessions(
                 session.message_count = Some(count);
             }
         }
+    }
+
+    // Debug logging for session recovery
+    for session in &sessions.sessions {
+        log::trace!(
+            "get_sessions: session={}, last_run_status={:?}, last_run_mode={:?}",
+            session.id,
+            session.last_run_status,
+            session.last_run_execution_mode
+        );
     }
 
     Ok(sessions)
@@ -217,6 +229,9 @@ pub async fn update_session_state(
     denied_message_context: Option<Option<super::types::DeniedMessageContext>>,
     is_reviewing: Option<bool>,
     waiting_for_input: Option<bool>,
+    waiting_for_input_type: Option<Option<String>>,
+    plan_file_path: Option<Option<String>>,
+    pending_plan_message_id: Option<Option<String>>,
 ) -> Result<(), String> {
     log::trace!("Updating session state for: {session_id}");
 
@@ -242,6 +257,15 @@ pub async fn update_session_state(
             }
             if let Some(v) = waiting_for_input {
                 session.waiting_for_input = v;
+            }
+            if let Some(v) = waiting_for_input_type {
+                session.waiting_for_input_type = v;
+            }
+            if let Some(v) = plan_file_path {
+                session.plan_file_path = v;
+            }
+            if let Some(v) = pending_plan_message_id {
+                session.pending_plan_message_id = v;
             }
             Ok(())
         } else {
@@ -601,6 +625,7 @@ pub async fn restore_session_with_base(
         cached_base_branch_ahead_count: None,
         cached_base_branch_behind_count: None,
         cached_worktree_ahead_count: None,
+        cached_unpushed_count: None,
         order: 0,
         archived_at: None,
     };
@@ -929,6 +954,17 @@ pub async fn send_chat_message(
         sessions = load_sessions(&app, &worktree_path, &worktree_id)?;
     }
 
+    // Notify all clients that a message is being sent (for real-time sync)
+    if let Err(e) = app.emit_all(
+        "chat:sending",
+        &serde_json::json!({
+            "session_id": session_id,
+            "worktree_id": worktree_id,
+        }),
+    ) {
+        log::error!("Failed to emit chat:sending event: {e}");
+    }
+
     // Find the session
     let session = match sessions.find_session_mut(&session_id) {
         Some(s) => s,
@@ -940,14 +976,14 @@ pub async fn send_chat_message(
             log::error!("{}", error_msg);
 
             // Emit error event so frontend knows what happened
-            use tauri::Emitter;
+
             let error_event = super::claude::ErrorEvent {
                 session_id: session_id.clone(),
                 worktree_id: worktree_id.clone(),
                 error: "Session not found. Please refresh the page or create a new session."
                     .to_string(),
             };
-            if let Err(e) = app.emit("chat:error", &error_event) {
+            if let Err(e) = app.emit_all("chat:error", &error_event) {
                 log::error!("Failed to emit chat:error event: {e}");
             }
 
@@ -1329,6 +1365,10 @@ pub async fn mark_plan_approved(
                 session.approved_plan_message_ids.push(message_id.clone());
                 log::trace!("Plan marked as approved (added to approved_plan_message_ids)");
             }
+            // Clear waiting state after approval
+            session.waiting_for_input = false;
+            session.pending_plan_message_id = None;
+            session.waiting_for_input_type = None;
             Ok(())
         } else {
             Err(format!("Session not found: {session_id}"))
@@ -1415,6 +1455,86 @@ pub async fn save_pasted_image(
         .to_string();
 
     log::trace!("Image saved to: {path_str}");
+
+    Ok(SaveImageResponse {
+        id: Uuid::new_v4().to_string(),
+        filename,
+        path: path_str,
+    })
+}
+
+/// Save a dropped image file to the app data directory
+///
+/// Takes a source file path (from Tauri's drag-drop event) and copies it
+/// to the images directory. More efficient than base64 encoding for dropped files.
+#[tauri::command]
+pub async fn save_dropped_image(
+    app: AppHandle,
+    source_path: String,
+) -> Result<SaveImageResponse, String> {
+    log::trace!("Saving dropped image from: {source_path}");
+
+    let source = std::path::PathBuf::from(&source_path);
+
+    // Validate source file exists
+    if !source.exists() {
+        return Err(format!("Source file not found: {source_path}"));
+    }
+
+    // Get extension and validate it's an allowed image type
+    let extension = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .ok_or_else(|| "File has no extension".to_string())?;
+
+    let allowed_extensions = ["png", "jpg", "jpeg", "gif", "webp"];
+    if !allowed_extensions.contains(&extension.as_str()) {
+        return Err(format!(
+            "Invalid image type: .{extension}. Allowed types: {}",
+            allowed_extensions.join(", ")
+        ));
+    }
+
+    // Check file size
+    let metadata =
+        std::fs::metadata(&source).map_err(|e| format!("Failed to read file metadata: {e}"))?;
+
+    if metadata.len() as usize > MAX_IMAGE_SIZE {
+        return Err(format!(
+            "Image too large: {} bytes. Maximum size: {} bytes (10MB)",
+            metadata.len(),
+            MAX_IMAGE_SIZE
+        ));
+    }
+
+    // Get the images directory
+    let images_dir = get_images_dir(&app)?;
+
+    // Generate unique filename (normalize jpeg to jpg)
+    let normalized_ext = if extension == "jpeg" {
+        "jpg"
+    } else {
+        &extension
+    };
+    let timestamp = now();
+    let short_uuid = &Uuid::new_v4().to_string()[..8];
+    let filename = format!("image-{timestamp}-{short_uuid}.{normalized_ext}");
+    let dest_path = images_dir.join(&filename);
+
+    // Copy file atomically (copy to temp, then rename)
+    let temp_path = dest_path.with_extension("tmp");
+    std::fs::copy(&source, &temp_path).map_err(|e| format!("Failed to copy image file: {e}"))?;
+
+    std::fs::rename(&temp_path, &dest_path)
+        .map_err(|e| format!("Failed to finalize image file: {e}"))?;
+
+    let path_str = dest_path
+        .to_str()
+        .ok_or_else(|| "Failed to convert path to string".to_string())?
+        .to_string();
+
+    log::trace!("Dropped image saved to: {path_str}");
 
     Ok(SaveImageResponse {
         id: Uuid::new_v4().to_string(),
@@ -1696,10 +1816,7 @@ pub async fn write_file_content(path: String, content: String) -> Result<(), Str
 ///
 /// Uses the editor preference (vscode, cursor, xcode) to open files.
 #[tauri::command]
-pub async fn open_file_in_default_app(
-    path: String,
-    editor: Option<String>,
-) -> Result<(), String> {
+pub async fn open_file_in_default_app(path: String, editor: Option<String>) -> Result<(), String> {
     let editor_app = editor.unwrap_or_else(|| "vscode".to_string());
     log::trace!("Opening file in {editor_app}: {path}");
 
@@ -2217,6 +2334,7 @@ fn generate_fallback_slug(project_name: &str, session_name: &str) -> String {
 fn execute_summarization_claude(
     app: &AppHandle,
     prompt: &str,
+    model: Option<&str>,
 ) -> Result<ContextSummaryResponse, String> {
     let cli_path = get_cli_binary_path(app)?;
 
@@ -2226,7 +2344,8 @@ fn execute_summarization_claude(
 
     log::trace!("Executing one-shot Claude summarization with JSON schema");
 
-    let mut cmd = Command::new(&cli_path);
+    let model_str = model.unwrap_or("opus");
+    let mut cmd = silent_command(&cli_path);
     cmd.args([
         "--print",
         "--input-format",
@@ -2235,7 +2354,7 @@ fn execute_summarization_claude(
         "stream-json",
         "--verbose",
         "--model",
-        "opus", // High-quality model for summarization
+        model_str,
         "--no-session-persistence",
         "--max-turns",
         "1",
@@ -2320,6 +2439,7 @@ pub async fn generate_context_from_session(
     source_session_id: String,
     project_name: String,
     custom_prompt: Option<String>,
+    model: Option<String>,
 ) -> Result<SaveContextResponse, String> {
     log::trace!(
         "Generating context from session {} for project {}",
@@ -2358,7 +2478,7 @@ pub async fn generate_context_from_session(
 
     // 4. Call Claude CLI with JSON schema (non-streaming)
     // If JSON parsing fails, use fallback slug from project + session name
-    let (summary, slug) = match execute_summarization_claude(&app, &prompt) {
+    let (summary, slug) = match execute_summarization_claude(&app, &prompt, model.as_deref()) {
         Ok(response) => {
             // Validate slug is not empty
             let slug = if response.slug.trim().is_empty() {
@@ -2752,7 +2872,7 @@ fn execute_digest_claude(
 
     log::trace!("Executing one-shot Claude digest with JSON schema");
 
-    let mut cmd = Command::new(&cli_path);
+    let mut cmd = silent_command(&cli_path);
     cmd.args([
         "--print",
         "--input-format",
@@ -2868,6 +2988,50 @@ pub async fn generate_session_digest(
 
     // Call Claude CLI with JSON schema (non-streaming)
     execute_digest_claude(&app, &prompt, &prefs.session_recap_model)
+}
+
+/// Update a session's persisted digest
+///
+/// Called after generating a digest to persist it to disk so it survives app reload.
+#[tauri::command]
+pub async fn update_session_digest(
+    app: AppHandle,
+    session_id: String,
+    digest: SessionDigest,
+) -> Result<(), String> {
+    log::trace!("Persisting digest for session {session_id}");
+
+    // Load existing metadata
+    let metadata = load_metadata(&app, &session_id)?
+        .ok_or_else(|| format!("Session {session_id} not found"))?;
+
+    // Update and save with new digest
+    let mut updated = metadata;
+    updated.digest = Some(digest);
+
+    super::storage::save_metadata(&app, &updated)?;
+
+    log::trace!("Digest persisted for session {session_id}");
+    Ok(())
+}
+
+/// Broadcast a session setting change to all connected clients.
+/// Used for real-time sync of model, thinking level, and execution mode.
+#[tauri::command]
+pub async fn broadcast_session_setting(
+    app: AppHandle,
+    session_id: String,
+    key: String,
+    value: String,
+) -> Result<(), String> {
+    app.emit_all(
+        "session:setting-changed",
+        &serde_json::json!({
+            "session_id": session_id,
+            "key": key,
+            "value": value,
+        }),
+    )
 }
 
 #[cfg(test)]
