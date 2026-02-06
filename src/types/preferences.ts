@@ -277,10 +277,15 @@ export interface AppPreferences {
   auto_archive_on_pr_merged: boolean // Auto-archive worktrees when their PR is merged
   show_keybinding_hints: boolean // Show keyboard shortcut hints at bottom of canvas views
   debug_mode_enabled: boolean // Show debug panel in chat sessions
-  openrouter_enabled: boolean // Enable OpenRouter integration (default: false)
-  openrouter_api_key: string | null // OpenRouter API key for custom model routing
-  openrouter_base_url: string | null // OpenRouter base URL (default: https://openrouter.ai/api/v1)
-  openrouter_model: string | null // OpenRouter model to use (e.g. anthropic/claude-3-opus)
+  custom_api_enabled: boolean // Enable custom API configuration (for OpenRouter, etc.)
+  anthropic_base_url: string | null // Custom API base URL (e.g. https://openrouter.ai/api)
+  anthropic_auth_token: string | null // Custom auth token (sent as Authorization: Bearer)
+  anthropic_api_key: string | null // Custom API key (can be empty for token-based auth)
+  anthropic_model: string | null // Custom model ID (e.g. anthropic/claude-sonnet-4.5)
+  anthropic_default_haiku_model: string | null // Custom haiku-class model for background tasks
+  anthropic_default_opus_model: string | null // Custom opus-class model (or opusplan when Plan Mode is active)
+  anthropic_default_sonnet_model: string | null // Custom sonnet-class model (or opusplan when Plan Mode is not active)
+  claude_code_subagent_model: string | null // Custom model for sub-agents
 }
 
 export type FileEditMode = 'inline' | 'external'
@@ -500,8 +505,13 @@ export const defaultPreferences: AppPreferences = {
   auto_archive_on_pr_merged: true, // Default: enabled
   show_keybinding_hints: true, // Default: enabled
   debug_mode_enabled: false, // Default: disabled
-  openrouter_enabled: false, // Default: disabled
-  openrouter_api_key: null, // Default: no OpenRouter API key
-  openrouter_base_url: null, // Default: no custom OpenRouter URL
-  openrouter_model: null, // Default: no OpenRouter model selected
+  custom_api_enabled: false, // Default: disabled
+  anthropic_base_url: null, // Default: no custom base URL
+  anthropic_auth_token: null, // Default: no custom auth token
+  anthropic_api_key: null, // Default: no custom API key
+  anthropic_model: null, // Default: no custom model
+  anthropic_default_haiku_model: null, // Default: no custom haiku model
+  anthropic_default_opus_model: null, // Default: no custom opus model
+  anthropic_default_sonnet_model: null, // Default: no custom sonnet model
+  claude_code_subagent_model: null, // Default: no custom subagent model
 }

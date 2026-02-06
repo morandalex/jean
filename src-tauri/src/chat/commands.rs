@@ -1040,23 +1040,48 @@ pub async fn send_chat_message(
     // Use passed parameter for parallel execution prompt (default false - experimental)
     let parallel_execution_prompt = parallel_execution_prompt_enabled.unwrap_or(false);
 
-    // Load preferences for OpenRouter configuration
-    let openrouter_env_vars = if let Ok(preferences) = crate::load_preferences(app.clone()).await {
+    // Load preferences for custom API configuration
+    let custom_api_env_vars = if let Ok(preferences) = crate::load_preferences(app.clone()).await {
         let mut vars = Vec::new();
-        if preferences.openrouter_enabled {
-            if let Some(key) = preferences.openrouter_api_key {
+        if preferences.custom_api_enabled {
+            if let Some(key) = preferences.anthropic_auth_token {
                 if !key.is_empty() {
-                    vars.push(("OPENROUTER_API_KEY".to_string(), key));
+                    vars.push(("ANTHROPIC_AUTH_TOKEN".to_string(), key));
                 }
             }
-            if let Some(url) = preferences.openrouter_base_url {
+            if let Some(url) = preferences.anthropic_base_url {
                 if !url.is_empty() {
-                    vars.push(("OPENROUTER_BASE_URL".to_string(), url));
+                    vars.push(("ANTHROPIC_BASE_URL".to_string(), url));
                 }
             }
-            if let Some(model) = preferences.openrouter_model {
+            if let Some(model) = preferences.anthropic_model {
                 if !model.is_empty() {
-                    vars.push(("OPENROUTER_MODEL".to_string(), model));
+                    vars.push(("ANTHROPIC_MODEL".to_string(), model));
+                }
+            }
+            if let Some(ref api_key) = preferences.anthropic_api_key {
+                if !api_key.is_empty() {
+                    vars.push(("ANTHROPIC_API_KEY".to_string(), api_key.clone()));
+                }
+            }
+            if let Some(ref haiku_model) = preferences.anthropic_default_haiku_model {
+                if !haiku_model.is_empty() {
+                    vars.push(("ANTHROPIC_DEFAULT_HAIKU_MODEL".to_string(), haiku_model.clone()));
+                }
+            }
+            if let Some(ref opus_model) = preferences.anthropic_default_opus_model {
+                if !opus_model.is_empty() {
+                    vars.push(("ANTHROPIC_DEFAULT_OPUS_MODEL".to_string(), opus_model.clone()));
+                }
+            }
+            if let Some(ref sonnet_model) = preferences.anthropic_default_sonnet_model {
+                if !sonnet_model.is_empty() {
+                    vars.push(("ANTHROPIC_DEFAULT_SONNET_MODEL".to_string(), sonnet_model.clone()));
+                }
+            }
+            if let Some(ref subagent_model) = preferences.claude_code_subagent_model {
+                if !subagent_model.is_empty() {
+                    vars.push(("CLAUDE_CODE_SUBAGENT_MODEL".to_string(), subagent_model.clone()));
                 }
             }
         }
@@ -1086,7 +1111,7 @@ pub async fn send_chat_message(
             disable_thinking_in_non_plan_modes,
             parallel_execution_prompt,
             ai_language.as_deref(),
-            openrouter_env_vars.as_deref(),
+            custom_api_env_vars.as_deref(),
         ) {
             Ok((pid, response)) => {
                 log::trace!("execute_claude_detached succeeded (PID: {pid})");
@@ -2389,7 +2414,7 @@ fn execute_summarization_claude(
         CONTEXT_SUMMARY_SCHEMA,
     ]);
 
-    // Add environment variables for OpenRouter
+    // Add environment variables for custom API
     for (key, value) in env_vars {
         cmd.env(key, value);
     }
@@ -2508,31 +2533,56 @@ pub async fn generate_context_from_session(
         .replace("{date}", &today)
         .replace("{conversation}", &conversation_history);
 
-    // Load preferences for OpenRouter configuration
+    // Load preferences for custom API configuration
     let env_vars_storage = match crate::load_preferences(app.clone()).await {
         Ok(prefs) => {
             let mut vars = Vec::new();
-            if prefs.openrouter_enabled {
-                if let Some(key) = &prefs.openrouter_api_key {
+            if prefs.custom_api_enabled {
+                if let Some(key) = &prefs.anthropic_auth_token {
                     if !key.is_empty() {
-                        vars.push(("OPENROUTER_API_KEY", key.clone()));
+                        vars.push(("ANTHROPIC_AUTH_TOKEN", key.clone()));
                     }
                 }
-                if let Some(url) = &prefs.openrouter_base_url {
+                if let Some(url) = &prefs.anthropic_base_url {
                     if !url.is_empty() {
-                        vars.push(("OPENROUTER_BASE_URL", url.clone()));
+                        vars.push(("ANTHROPIC_BASE_URL", url.clone()));
                     }
                 }
-                if let Some(model) = &prefs.openrouter_model {
-                    if !model.is_empty() {
-                        vars.push(("OPENROUTER_MODEL", model.clone()));
-                    }
+            if let Some(model) = &prefs.anthropic_model {
+                if !model.is_empty() {
+                    vars.push(("ANTHROPIC_MODEL", model.clone()));
                 }
+            }
+            if let Some(api_key) = &prefs.anthropic_api_key {
+                if !api_key.is_empty() {
+                    vars.push(("ANTHROPIC_API_KEY", api_key.clone()));
+                }
+            }
+            if let Some(haiku_model) = &prefs.anthropic_default_haiku_model {
+                if !haiku_model.is_empty() {
+                    vars.push(("ANTHROPIC_DEFAULT_HAIKU_MODEL", haiku_model.clone()));
+                }
+            }
+            if let Some(opus_model) = &prefs.anthropic_default_opus_model {
+                if !opus_model.is_empty() {
+                    vars.push(("ANTHROPIC_DEFAULT_OPUS_MODEL", opus_model.clone()));
+                }
+            }
+            if let Some(sonnet_model) = &prefs.anthropic_default_sonnet_model {
+                if !sonnet_model.is_empty() {
+                    vars.push(("ANTHROPIC_DEFAULT_SONNET_MODEL", sonnet_model.clone()));
+                }
+            }
+            if let Some(subagent_model) = &prefs.claude_code_subagent_model {
+                if !subagent_model.is_empty() {
+                    vars.push(("CLAUDE_CODE_SUBAGENT_MODEL", subagent_model.clone()));
+                }
+            }
             }
             vars
         }
         Err(e) => {
-            log::warn!("Failed to load preferences for OpenRouter: {e}");
+            log::warn!("Failed to load preferences for custom API: {e}");
             Vec::new()
         }
     };
@@ -2964,7 +3014,7 @@ fn execute_digest_claude(
         "plan", // Read-only mode - don't allow any tool use
     ]);
 
-    // Add environment variables for OpenRouter
+    // Add environment variables for custom API
     for (key, value) in env_vars {
         cmd.env(key, value);
     }
@@ -3066,20 +3116,20 @@ pub async fn generate_session_digest(
 
     // Prepare OpenRouter env vars
     let mut env_vars = Vec::new();
-    if prefs.openrouter_enabled {
-        if let Some(key) = &prefs.openrouter_api_key {
+    if prefs.custom_api_enabled {
+        if let Some(key) = &prefs.anthropic_auth_token {
             if !key.is_empty() {
-                env_vars.push(("OPENROUTER_API_KEY", key.as_str()));
+                env_vars.push(("ANTHROPIC_AUTH_TOKEN", key.as_str()));
             }
         }
-        if let Some(url) = &prefs.openrouter_base_url {
+        if let Some(url) = &prefs.anthropic_base_url {
             if !url.is_empty() {
-                env_vars.push(("OPENROUTER_BASE_URL", url.as_str()));
+                env_vars.push(("ANTHROPIC_BASE_URL", url.as_str()));
             }
         }
-        if let Some(model) = &prefs.openrouter_model {
+        if let Some(model) = &prefs.anthropic_model {
             if !model.is_empty() {
-                env_vars.push(("OPENROUTER_MODEL", model.as_str()));
+                env_vars.push(("ANTHROPIC_MODEL", model.as_str()));
             }
         }
     }

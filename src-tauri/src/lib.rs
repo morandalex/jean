@@ -154,13 +154,23 @@ pub struct AppPreferences {
     #[serde(default)]
     pub debug_mode_enabled: bool, // Show debug panel in chat sessions (default: false)
     #[serde(default)]
-    pub openrouter_enabled: bool, // Enable OpenRouter integration (default: false)
+    pub custom_api_enabled: bool, // Enable custom API configuration (default: false)
     #[serde(default)]
-    pub openrouter_api_key: Option<String>, // OpenRouter API key for custom model routing
+    pub anthropic_base_url: Option<String>, // Custom API base URL (e.g. https://openrouter.ai/api)
     #[serde(default)]
-    pub openrouter_base_url: Option<String>, // OpenRouter base URL (default: https://openrouter.ai/api/v1)
+    pub anthropic_auth_token: Option<String>, // Custom auth token (Authorization: Bearer)
     #[serde(default)]
-    pub openrouter_model: Option<String>, // OpenRouter model to use (e.g. anthropic/claude-3-opus)
+    pub anthropic_api_key: Option<String>, // Custom API key (can be empty for token-based auth)
+    #[serde(default)]
+    pub anthropic_model: Option<String>, // Custom model ID (e.g. anthropic/claude-sonnet-4.5)
+    #[serde(default)]
+    pub anthropic_default_haiku_model: Option<String>, // Custom haiku-class model for background tasks
+    #[serde(default)]
+    pub anthropic_default_opus_model: Option<String>, // Custom opus-class model (or opusplan in Plan Mode)
+    #[serde(default)]
+    pub anthropic_default_sonnet_model: Option<String>, // Custom sonnet-class model (or opusplan when not in Plan Mode)
+    #[serde(default)]
+    pub claude_code_subagent_model: Option<String>, // Custom model for sub-agents
 }
 
 fn default_auto_branch_naming() -> bool {
@@ -585,10 +595,15 @@ impl Default for AppPreferences {
             auto_archive_on_pr_merged: default_auto_archive_on_pr_merged(),
             show_keybinding_hints: default_show_keybinding_hints(),
             debug_mode_enabled: false,
-            openrouter_enabled: false,
-            openrouter_api_key: None,
-            openrouter_base_url: None,
-            openrouter_model: None,
+            custom_api_enabled: false,
+            anthropic_base_url: None,
+            anthropic_auth_token: None,
+            anthropic_api_key: None,
+            anthropic_model: None,
+            anthropic_default_haiku_model: None,
+            anthropic_default_opus_model: None,
+            anthropic_default_sonnet_model: None,
+            claude_code_subagent_model: None,
         }
     }
 }

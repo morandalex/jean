@@ -1,7 +1,20 @@
-import { FolderPlus, FolderGit, Bug } from 'lucide-react'
+import { FolderPlus, FolderGit, Bug, Settings } from 'lucide-react'
 import type { AppCommand } from './types'
 
 export const projectCommands: AppCommand[] = [
+  {
+    id: 'open-preferences',
+    label: 'Open Settings',
+    description: 'Open application preferences',
+    icon: Settings,
+    group: 'settings',
+    keywords: ['settings', 'preferences', 'config', 'options'],
+
+    execute: context => {
+      context.openPreferences()
+    },
+  },
+
   {
     id: 'add-project',
     label: 'Add Project',

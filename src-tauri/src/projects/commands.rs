@@ -3782,7 +3782,7 @@ fn generate_pr_content(
         PR_CONTENT_SCHEMA,
     ]);
 
-    // Add environment variables for OpenRouter
+    // Add environment variables for custom API
     for (key, value) in env_vars {
         cmd.env(key, value);
     }
@@ -3935,31 +3935,56 @@ pub async fn create_pr_with_ai_content(
         }
     }
 
-    // Load preferences for OpenRouter configuration
+    // Load preferences for custom API configuration
     let env_vars_storage = match crate::load_preferences(app.clone()).await {
         Ok(prefs) => {
             let mut vars = Vec::new();
-            if prefs.openrouter_enabled {
-                if let Some(key) = &prefs.openrouter_api_key {
+            if prefs.custom_api_enabled {
+                if let Some(key) = &prefs.anthropic_auth_token {
                     if !key.is_empty() {
-                        vars.push(("OPENROUTER_API_KEY", key.clone()));
+                        vars.push(("ANTHROPIC_AUTH_TOKEN", key.clone()));
                     }
                 }
-                if let Some(url) = &prefs.openrouter_base_url {
+                if let Some(url) = &prefs.anthropic_base_url {
                     if !url.is_empty() {
-                        vars.push(("OPENROUTER_BASE_URL", url.clone()));
+                        vars.push(("ANTHROPIC_BASE_URL", url.clone()));
                     }
                 }
-                if let Some(model) = &prefs.openrouter_model {
+                if let Some(model) = &prefs.anthropic_model {
                     if !model.is_empty() {
-                        vars.push(("OPENROUTER_MODEL", model.clone()));
+                        vars.push(("ANTHROPIC_MODEL", model.clone()));
+                    }
+                }
+                if let Some(api_key) = &prefs.anthropic_api_key {
+                    if !api_key.is_empty() {
+                        vars.push(("ANTHROPIC_API_KEY", api_key.clone()));
+                    }
+                }
+                if let Some(haiku_model) = &prefs.anthropic_default_haiku_model {
+                    if !haiku_model.is_empty() {
+                        vars.push(("ANTHROPIC_DEFAULT_HAIKU_MODEL", haiku_model.clone()));
+                    }
+                }
+                if let Some(opus_model) = &prefs.anthropic_default_opus_model {
+                    if !opus_model.is_empty() {
+                        vars.push(("ANTHROPIC_DEFAULT_OPUS_MODEL", opus_model.clone()));
+                    }
+                }
+                if let Some(sonnet_model) = &prefs.anthropic_default_sonnet_model {
+                    if !sonnet_model.is_empty() {
+                        vars.push(("ANTHROPIC_DEFAULT_SONNET_MODEL", sonnet_model.clone()));
+                    }
+                }
+                if let Some(subagent_model) = &prefs.claude_code_subagent_model {
+                    if !subagent_model.is_empty() {
+                        vars.push(("CLAUDE_CODE_SUBAGENT_MODEL", subagent_model.clone()));
                     }
                 }
             }
             vars
         }
         Err(e) => {
-            log::warn!("Failed to load preferences for OpenRouter: {e}");
+            log::warn!("Failed to load preferences for custom API: {e}");
             Vec::new()
         }
     };
@@ -4207,7 +4232,7 @@ fn generate_commit_message(
         COMMIT_MESSAGE_SCHEMA,
     ]);
 
-    // Add environment variables for OpenRouter
+    // Add environment variables for custom API
     for (key, value) in env_vars {
         cmd.env(key, value);
     }
@@ -4300,31 +4325,56 @@ pub async fn create_commit_with_ai(
         .replace("{recent_commits}", &recent_commits)
         .replace("{remote_info}", &remote_info);
 
-    // Load preferences for OpenRouter configuration
+    // Load preferences for custom API configuration
     let env_vars_storage = match crate::load_preferences(app.clone()).await {
         Ok(prefs) => {
             let mut vars = Vec::new();
-            if prefs.openrouter_enabled {
-                if let Some(key) = &prefs.openrouter_api_key {
+            if prefs.custom_api_enabled {
+                if let Some(key) = &prefs.anthropic_auth_token {
                     if !key.is_empty() {
-                        vars.push(("OPENROUTER_API_KEY", key.clone()));
+                        vars.push(("ANTHROPIC_AUTH_TOKEN", key.clone()));
                     }
                 }
-                if let Some(url) = &prefs.openrouter_base_url {
+                if let Some(url) = &prefs.anthropic_base_url {
                     if !url.is_empty() {
-                        vars.push(("OPENROUTER_BASE_URL", url.clone()));
+                        vars.push(("ANTHROPIC_BASE_URL", url.clone()));
                     }
                 }
-                if let Some(model) = &prefs.openrouter_model {
+                if let Some(model) = &prefs.anthropic_model {
                     if !model.is_empty() {
-                        vars.push(("OPENROUTER_MODEL", model.clone()));
+                        vars.push(("ANTHROPIC_MODEL", model.clone()));
+                    }
+                }
+                if let Some(api_key) = &prefs.anthropic_api_key {
+                    if !api_key.is_empty() {
+                        vars.push(("ANTHROPIC_API_KEY", api_key.clone()));
+                    }
+                }
+                if let Some(haiku_model) = &prefs.anthropic_default_haiku_model {
+                    if !haiku_model.is_empty() {
+                        vars.push(("ANTHROPIC_DEFAULT_HAIKU_MODEL", haiku_model.clone()));
+                    }
+                }
+                if let Some(opus_model) = &prefs.anthropic_default_opus_model {
+                    if !opus_model.is_empty() {
+                        vars.push(("ANTHROPIC_DEFAULT_OPUS_MODEL", opus_model.clone()));
+                    }
+                }
+                if let Some(sonnet_model) = &prefs.anthropic_default_sonnet_model {
+                    if !sonnet_model.is_empty() {
+                        vars.push(("ANTHROPIC_DEFAULT_SONNET_MODEL", sonnet_model.clone()));
+                    }
+                }
+                if let Some(subagent_model) = &prefs.claude_code_subagent_model {
+                    if !subagent_model.is_empty() {
+                        vars.push(("CLAUDE_CODE_SUBAGENT_MODEL", subagent_model.clone()));
                     }
                 }
             }
             vars
         }
         Err(e) => {
-            log::warn!("Failed to load preferences for OpenRouter: {e}");
+            log::warn!("Failed to load preferences for custom API: {e}");
             Vec::new()
         }
     };
@@ -4451,7 +4501,7 @@ fn generate_review(
         REVIEW_SCHEMA,
     ]);
 
-    // Add environment variables for OpenRouter
+    // Add environment variables for custom API
     for (key, value) in env_vars {
         cmd.env(key, value);
     }
@@ -4577,31 +4627,31 @@ pub async fn run_review_with_ai(
         .replace("{diff}", &diff)
         .replace("{uncommitted_section}", &uncommitted_section);
 
-    // Load preferences for OpenRouter configuration
+    // Load preferences for custom API configuration
     let env_vars_storage = match crate::load_preferences(app.clone()).await {
         Ok(prefs) => {
             let mut vars = Vec::new();
-            if prefs.openrouter_enabled {
-                if let Some(key) = &prefs.openrouter_api_key {
+            if prefs.custom_api_enabled {
+                if let Some(key) = &prefs.anthropic_auth_token {
                     if !key.is_empty() {
-                        vars.push(("OPENROUTER_API_KEY", key.clone()));
+                        vars.push(("ANTHROPIC_AUTH_TOKEN", key.clone()));
                     }
                 }
-                if let Some(url) = &prefs.openrouter_base_url {
+                if let Some(url) = &prefs.anthropic_base_url {
                     if !url.is_empty() {
-                        vars.push(("OPENROUTER_BASE_URL", url.clone()));
+                        vars.push(("ANTHROPIC_BASE_URL", url.clone()));
                     }
                 }
-                if let Some(model) = &prefs.openrouter_model {
+                if let Some(model) = &prefs.anthropic_model {
                     if !model.is_empty() {
-                        vars.push(("OPENROUTER_MODEL", model.clone()));
+                        vars.push(("ANTHROPIC_MODEL", model.clone()));
                     }
                 }
             }
             vars
         }
         Err(e) => {
-            log::warn!("Failed to load preferences for OpenRouter: {e}");
+            log::warn!("Failed to load preferences for custom API: {e}");
             Vec::new()
         }
     };
@@ -4735,7 +4785,64 @@ pub async fn merge_worktree_to_base(
         // but ideally we should pass them. However, since this is inside merge_worktree_to_base
         // which is a sync-heavy operation (though async fn), let's just pass empty for now
         // to avoid complexity of loading prefs again.
-        match generate_commit_message(&app, &prompt, None, &[]) {
+        let env_vars_storage = match crate::load_preferences(app.clone()).await {
+            Ok(prefs) => {
+                let mut vars = Vec::new();
+                if prefs.custom_api_enabled {
+                    if let Some(key) = &prefs.anthropic_auth_token {
+                        if !key.is_empty() {
+                            vars.push(("ANTHROPIC_AUTH_TOKEN", key.clone()));
+                        }
+                    }
+                    if let Some(url) = &prefs.anthropic_base_url {
+                        if !url.is_empty() {
+                            vars.push(("ANTHROPIC_BASE_URL", url.clone()));
+                        }
+                    }
+                    if let Some(model) = &prefs.anthropic_model {
+                        if !model.is_empty() {
+                            vars.push(("ANTHROPIC_MODEL", model.clone()));
+                        }
+                    }
+                    if let Some(api_key) = &prefs.anthropic_api_key {
+                        if !api_key.is_empty() {
+                            vars.push(("ANTHROPIC_API_KEY", api_key.clone()));
+                        }
+                    }
+                if let Some(haiku_model) = &prefs.anthropic_default_haiku_model {
+                    if !haiku_model.is_empty() {
+                        vars.push(("ANTHROPIC_DEFAULT_HAIKU_MODEL", haiku_model.clone()));
+                    }
+                }
+                if let Some(opus_model) = &prefs.anthropic_default_opus_model {
+                    if !opus_model.is_empty() {
+                        vars.push(("ANTHROPIC_DEFAULT_OPUS_MODEL", opus_model.clone()));
+                    }
+                }
+                if let Some(sonnet_model) = &prefs.anthropic_default_sonnet_model {
+                    if !sonnet_model.is_empty() {
+                        vars.push(("ANTHROPIC_DEFAULT_SONNET_MODEL", sonnet_model.clone()));
+                    }
+                }
+                if let Some(subagent_model) = &prefs.claude_code_subagent_model {
+                        if !subagent_model.is_empty() {
+                            vars.push(("CLAUDE_CODE_SUBAGENT_MODEL", subagent_model.clone()));
+                        }
+                    }
+                }
+                vars
+            }
+            Err(e) => {
+                log::warn!("Failed to load preferences for custom API: {e}");
+                Vec::new()
+            }
+        };
+
+        let env_vars_ref: Vec<(&str, &str)> = env_vars_storage
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+        match generate_commit_message(&app, &prompt, None, &env_vars_ref) {
             Ok(response) => {
                 // Create the commit with AI-generated message
                 match create_git_commit(&worktree.path, &response.message) {
