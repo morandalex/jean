@@ -1871,15 +1871,6 @@ pub async fn open_worktree_in_terminal(
             ("konsole", vec!["--workdir", &worktree_path]),
             ("alacritty", vec!["--working-directory", &worktree_path]),
             ("kitty", vec!["--directory", &worktree_path]),
-            (
-                "xterm",
-                vec![
-                    "-e",
-                    "bash",
-                    "-c",
-                    &format!("cd '{}'; exec bash", worktree_path),
-                ],
-            ),
         ];
 
         let mut opened = false;
@@ -1893,6 +1884,25 @@ pub async fn open_worktree_in_terminal(
                     }
                     Err(e) => {
                         log::trace!("Failed to open {term}: {e}");
+                    }
+                }
+            }
+        }
+
+        // Fallback to xterm if no modern terminal found
+        if !opened {
+            if crate::platform::executable_exists("xterm") {
+                let xterm_cmd = format!("cd '{}'; exec bash", worktree_path);
+                match std::process::Command::new("xterm")
+                    .args(["-e", "bash", "-c", &xterm_cmd])
+                    .spawn()
+                {
+                    Ok(_) => {
+                        log::trace!("Opened terminal with xterm");
+                        opened = true;
+                    }
+                    Err(e) => {
+                        log::trace!("Failed to open xterm: {e}");
                     }
                 }
             }
