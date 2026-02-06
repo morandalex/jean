@@ -2,6 +2,7 @@ use tauri::Manager;
 
 use super::types::{CompactMetadata, ContentBlock, ThinkingLevel, ToolCall, UsageData};
 use crate::http_server::EmitExt;
+use crate::load_preferences;
 use crate::projects::github_issues::{
     get_github_contexts_dir, get_worktree_issue_refs, get_worktree_pr_refs,
 };
@@ -151,6 +152,7 @@ fn build_claude_args(
     disable_thinking_in_non_plan_modes: bool,
     parallel_execution_prompt_enabled: bool,
     ai_language: Option<&str>,
+    openrouter_env_vars: Option<&[(String, String)]>,
 ) -> (Vec<String>, Vec<(String, String)>) {
     let mut args = Vec::new();
     let mut env_vars = Vec::new();
@@ -487,6 +489,13 @@ fn build_claude_args(
         env_vars.push(("JEAN_CLAUDE_SESSION_ID".to_string(), claude_sid.to_string()));
     }
 
+    // Add OpenRouter environment variables passed from caller
+    if let Some(vars) = openrouter_env_vars {
+        for (k, v) in vars {
+            env_vars.push((k.clone(), v.clone()));
+        }
+    }
+
     (args, env_vars)
 }
 
@@ -511,6 +520,7 @@ pub fn execute_claude_detached(
     disable_thinking_in_non_plan_modes: bool,
     parallel_execution_prompt_enabled: bool,
     ai_language: Option<&str>,
+    openrouter_env_vars: Option<&[(String, String)]>,
 ) -> Result<(u32, ClaudeResponse), String> {
     use super::detached::spawn_detached_claude;
     use crate::claude_cli::get_cli_binary_path;
@@ -560,6 +570,7 @@ pub fn execute_claude_detached(
         disable_thinking_in_non_plan_modes,
         parallel_execution_prompt_enabled,
         ai_language,
+        openrouter_env_vars,
     );
 
     // Log the full Claude CLI command for debugging

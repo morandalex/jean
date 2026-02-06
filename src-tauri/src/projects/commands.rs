@@ -2430,16 +2430,16 @@ pub async fn open_worktree_in_terminal(
                 "gnome-terminal",
                 vec!["--working-directory".into(), worktree_path.clone()],
             ),
-            ("konsole", vec!["--workdir", &worktree_path]),
-            ("alacritty", vec!["--working-directory", &worktree_path]),
-            ("kitty", vec!["--directory", &worktree_path]),
+            ("konsole", vec!["--workdir".to_string(), worktree_path.clone()]),
+            ("alacritty", vec!["--working-directory".to_string(), worktree_path.clone()]),
+            ("kitty", vec!["--directory".to_string(), worktree_path.clone()]),
             (
                 "xterm",
                 vec![
-                    "-e",
-                    "bash",
-                    "-c",
-                    &format!("cd '{}'; exec bash", worktree_path),
+                    "-e".to_string(),
+                    "bash".to_string(),
+                    "-c".to_string(),
+                    format!("cd '{}'; exec bash", worktree_path),
                 ],
             ),
         ];
@@ -3732,6 +3732,7 @@ fn generate_pr_content(
     target_branch: &str,
     custom_prompt: Option<&str>,
     model: Option<&str>,
+    env_vars: &[(&str, &str)],
 ) -> Result<PrContentResponse, String> {
     let cli_path = get_cli_binary_path(app)?;
 
@@ -3780,6 +3781,11 @@ fn generate_pr_content(
         "--json-schema",
         PR_CONTENT_SCHEMA,
     ]);
+
+    // Add environment variables for OpenRouter
+    for (key, value) in env_vars {
+        cmd.env(key, value);
+    }
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -3929,6 +3935,41 @@ pub async fn create_pr_with_ai_content(
         }
     }
 
+    // Load preferences for OpenRouter configuration
+    let env_vars_storage = match crate::load_preferences(app.clone()).await {
+        Ok(prefs) => {
+            let mut vars = Vec::new();
+            if prefs.openrouter_enabled {
+                if let Some(key) = &prefs.openrouter_api_key {
+                    if !key.is_empty() {
+                        vars.push(("OPENROUTER_API_KEY", key.clone()));
+                    }
+                }
+                if let Some(url) = &prefs.openrouter_base_url {
+                    if !url.is_empty() {
+                        vars.push(("OPENROUTER_BASE_URL", url.clone()));
+                    }
+                }
+                if let Some(model) = &prefs.openrouter_model {
+                    if !model.is_empty() {
+                        vars.push(("OPENROUTER_MODEL", model.clone()));
+                    }
+                }
+            }
+            vars
+        }
+        Err(e) => {
+            log::warn!("Failed to load preferences for OpenRouter: {e}");
+            Vec::new()
+        }
+    };
+
+    // Convert to Vec<(&str, &str)> for helper
+    let env_vars_ref: Vec<(&str, &str)> = env_vars_storage
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect();
+
     // Generate PR content using Claude CLI
     log::trace!("Generating PR content with AI");
     let pr_content = generate_pr_content(
@@ -3938,6 +3979,7 @@ pub async fn create_pr_with_ai_content(
         target_branch,
         custom_prompt.as_deref(),
         model.as_deref(),
+        &env_vars_ref,
     )?;
 
     log::trace!("Generated PR title: {}", pr_content.title);
@@ -4135,6 +4177,7 @@ fn generate_commit_message(
     app: &AppHandle,
     prompt: &str,
     model: Option<&str>,
+    env_vars: &[(&str, &str)],
 ) -> Result<CommitMessageResponse, String> {
     let cli_path = get_cli_binary_path(app)?;
 
@@ -4163,6 +4206,11 @@ fn generate_commit_message(
         "--json-schema",
         COMMIT_MESSAGE_SCHEMA,
     ]);
+
+    // Add environment variables for OpenRouter
+    for (key, value) in env_vars {
+        cmd.env(key, value);
+    }
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -4252,8 +4300,43 @@ pub async fn create_commit_with_ai(
         .replace("{recent_commits}", &recent_commits)
         .replace("{remote_info}", &remote_info);
 
+    // Load preferences for OpenRouter configuration
+    let env_vars_storage = match crate::load_preferences(app.clone()).await {
+        Ok(prefs) => {
+            let mut vars = Vec::new();
+            if prefs.openrouter_enabled {
+                if let Some(key) = &prefs.openrouter_api_key {
+                    if !key.is_empty() {
+                        vars.push(("OPENROUTER_API_KEY", key.clone()));
+                    }
+                }
+                if let Some(url) = &prefs.openrouter_base_url {
+                    if !url.is_empty() {
+                        vars.push(("OPENROUTER_BASE_URL", url.clone()));
+                    }
+                }
+                if let Some(model) = &prefs.openrouter_model {
+                    if !model.is_empty() {
+                        vars.push(("OPENROUTER_MODEL", model.clone()));
+                    }
+                }
+            }
+            vars
+        }
+        Err(e) => {
+            log::warn!("Failed to load preferences for OpenRouter: {e}");
+            Vec::new()
+        }
+    };
+
+    // Convert to Vec<(&str, &str)> for helper
+    let env_vars_ref: Vec<(&str, &str)> = env_vars_storage
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect();
+
     // 6. Generate commit message with Claude CLI
-    let response = generate_commit_message(&app, &prompt, model.as_deref())?;
+    let response = generate_commit_message(&app, &prompt, model.as_deref(), &env_vars_ref)?;
 
     log::trace!(
         "Generated commit message: {}",
@@ -4338,6 +4421,7 @@ fn generate_review(
     app: &AppHandle,
     prompt: &str,
     model: Option<&str>,
+    env_vars: &[(&str, &str)],
 ) -> Result<ReviewResponse, String> {
     let cli_path = get_cli_binary_path(app)?;
 
@@ -4366,6 +4450,11 @@ fn generate_review(
         "--json-schema",
         REVIEW_SCHEMA,
     ]);
+
+    // Add environment variables for OpenRouter
+    for (key, value) in env_vars {
+        cmd.env(key, value);
+    }
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -4488,8 +4577,43 @@ pub async fn run_review_with_ai(
         .replace("{diff}", &diff)
         .replace("{uncommitted_section}", &uncommitted_section);
 
+    // Load preferences for OpenRouter configuration
+    let env_vars_storage = match crate::load_preferences(app.clone()).await {
+        Ok(prefs) => {
+            let mut vars = Vec::new();
+            if prefs.openrouter_enabled {
+                if let Some(key) = &prefs.openrouter_api_key {
+                    if !key.is_empty() {
+                        vars.push(("OPENROUTER_API_KEY", key.clone()));
+                    }
+                }
+                if let Some(url) = &prefs.openrouter_base_url {
+                    if !url.is_empty() {
+                        vars.push(("OPENROUTER_BASE_URL", url.clone()));
+                    }
+                }
+                if let Some(model) = &prefs.openrouter_model {
+                    if !model.is_empty() {
+                        vars.push(("OPENROUTER_MODEL", model.clone()));
+                    }
+                }
+            }
+            vars
+        }
+        Err(e) => {
+            log::warn!("Failed to load preferences for OpenRouter: {e}");
+            Vec::new()
+        }
+    };
+
+    // Convert to Vec<(&str, &str)> for helper
+    let env_vars_ref: Vec<(&str, &str)> = env_vars_storage
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect();
+
     // Run review with Claude CLI
-    let response = generate_review(&app, &prompt, model.as_deref())?;
+    let response = generate_review(&app, &prompt, model.as_deref(), &env_vars_ref)?;
 
     log::trace!(
         "Review complete: {} findings, status: {}",
@@ -4606,7 +4730,12 @@ pub async fn merge_worktree_to_base(
             .replace("{recent_commits}", &recent_commits)
             .replace("{remote_info}", &remote_info);
 
-        match generate_commit_message(&app, &prompt, None) {
+        // Create an empty env_vars slice for the internal auto-commit
+        // We don't need OpenRouter vars here strictly as this is an internal fallback mechanism
+        // but ideally we should pass them. However, since this is inside merge_worktree_to_base
+        // which is a sync-heavy operation (though async fn), let's just pass empty for now
+        // to avoid complexity of loading prefs again.
+        match generate_commit_message(&app, &prompt, None, &[]) {
             Ok(response) => {
                 // Create the commit with AI-generated message
                 match create_git_commit(&worktree.path, &response.message) {

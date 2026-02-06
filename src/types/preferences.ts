@@ -277,6 +277,10 @@ export interface AppPreferences {
   auto_archive_on_pr_merged: boolean // Auto-archive worktrees when their PR is merged
   show_keybinding_hints: boolean // Show keyboard shortcut hints at bottom of canvas views
   debug_mode_enabled: boolean // Show debug panel in chat sessions
+  openrouter_enabled: boolean // Enable OpenRouter integration (default: false)
+  openrouter_api_key: string | null // OpenRouter API key for custom model routing
+  openrouter_base_url: string | null // OpenRouter base URL (default: https://openrouter.ai/api/v1)
+  openrouter_model: string | null // OpenRouter model to use (e.g. anthropic/claude-3-opus)
 }
 
 export type FileEditMode = 'inline' | 'external'
@@ -496,4 +500,8 @@ export const defaultPreferences: AppPreferences = {
   auto_archive_on_pr_merged: true, // Default: enabled
   show_keybinding_hints: true, // Default: enabled
   debug_mode_enabled: false, // Default: disabled
+  openrouter_enabled: false, // Default: disabled
+  openrouter_api_key: null, // Default: no OpenRouter API key
+  openrouter_base_url: null, // Default: no custom OpenRouter URL
+  openrouter_model: null, // Default: no OpenRouter model selected
 }

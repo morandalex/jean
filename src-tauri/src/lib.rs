@@ -153,6 +153,14 @@ pub struct AppPreferences {
     pub show_keybinding_hints: bool, // Show keyboard shortcut hints at bottom of canvas views
     #[serde(default)]
     pub debug_mode_enabled: bool, // Show debug panel in chat sessions (default: false)
+    #[serde(default)]
+    pub openrouter_enabled: bool, // Enable OpenRouter integration (default: false)
+    #[serde(default)]
+    pub openrouter_api_key: Option<String>, // OpenRouter API key for custom model routing
+    #[serde(default)]
+    pub openrouter_base_url: Option<String>, // OpenRouter base URL (default: https://openrouter.ai/api/v1)
+    #[serde(default)]
+    pub openrouter_model: Option<String>, // OpenRouter model to use (e.g. anthropic/claude-3-opus)
 }
 
 fn default_auto_branch_naming() -> bool {
@@ -577,6 +585,10 @@ impl Default for AppPreferences {
             auto_archive_on_pr_merged: default_auto_archive_on_pr_merged(),
             show_keybinding_hints: default_show_keybinding_hints(),
             debug_mode_enabled: false,
+            openrouter_enabled: false,
+            openrouter_api_key: None,
+            openrouter_base_url: None,
+            openrouter_model: None,
         }
     }
 }

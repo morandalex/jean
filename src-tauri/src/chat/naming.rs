@@ -296,6 +296,40 @@ fn generate_names(app: &AppHandle, request: &NamingRequest) -> Result<NamingOutp
         return Err("Claude CLI not installed".to_string());
     }
 
+    // Load preferences for OpenRouter configuration
+    // We use a sync wrapper around the async load_preferences since we're not in an async context here
+    // But generate_names is called from a thread::spawn closure in spawn_naming_task
+    // which IS synchronous but not async. We can use tauri::async_runtime::block_on
+    let env_vars = tauri::async_runtime::block_on(async {
+        match crate::load_preferences(app.clone()).await {
+            Ok(prefs) => {
+                let mut vars = Vec::new();
+                if prefs.openrouter_enabled {
+                    if let Some(key) = &prefs.openrouter_api_key {
+                        if !key.is_empty() {
+                            vars.push(("OPENROUTER_API_KEY", key.clone()));
+                        }
+                    }
+                    if let Some(url) = &prefs.openrouter_base_url {
+                        if !url.is_empty() {
+                            vars.push(("OPENROUTER_BASE_URL", url.clone()));
+                        }
+                    }
+                    if let Some(model) = &prefs.openrouter_model {
+                        if !model.is_empty() {
+                            vars.push(("OPENROUTER_MODEL", model.clone()));
+                        }
+                    }
+                }
+                vars
+            }
+            Err(e) => {
+                log::warn!("Failed to load preferences for OpenRouter: {e}");
+                Vec::new()
+            }
+        }
+    });
+
     // Detect if attachments are present to enable Read tool
     let has_images = contains_image_attachment(&request.first_message);
     let has_text_files = contains_text_attachment(&request.first_message);
@@ -355,6 +389,11 @@ fn generate_names(app: &AppHandle, request: &NamingRequest) -> Result<NamingOutp
         model_alias,
         "--no-session-persistence",
     ]);
+
+    // Add environment variables for OpenRouter
+    for (key, value) in &env_vars {
+        cmd.env(key, value);
+    }
 
     if has_attachments {
         // Enable Read tool for attachment messages

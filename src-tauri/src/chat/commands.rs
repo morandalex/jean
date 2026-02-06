@@ -1040,6 +1040,31 @@ pub async fn send_chat_message(
     // Use passed parameter for parallel execution prompt (default false - experimental)
     let parallel_execution_prompt = parallel_execution_prompt_enabled.unwrap_or(false);
 
+    // Load preferences for OpenRouter configuration
+    let openrouter_env_vars = if let Ok(preferences) = crate::load_preferences(app.clone()).await {
+        let mut vars = Vec::new();
+        if preferences.openrouter_enabled {
+            if let Some(key) = preferences.openrouter_api_key {
+                if !key.is_empty() {
+                    vars.push(("OPENROUTER_API_KEY".to_string(), key));
+                }
+            }
+            if let Some(url) = preferences.openrouter_base_url {
+                if !url.is_empty() {
+                    vars.push(("OPENROUTER_BASE_URL".to_string(), url));
+                }
+            }
+            if let Some(model) = preferences.openrouter_model {
+                if !model.is_empty() {
+                    vars.push(("OPENROUTER_MODEL".to_string(), model));
+                }
+            }
+        }
+        Some(vars)
+    } else {
+        None
+    };
+
     // Execute Claude CLI in detached mode
     // If resume fails with "session not found", retry without the session ID
     let mut claude_session_id_for_call = claude_session_id.clone();
@@ -1061,6 +1086,7 @@ pub async fn send_chat_message(
             disable_thinking_in_non_plan_modes,
             parallel_execution_prompt,
             ai_language.as_deref(),
+            openrouter_env_vars.as_deref(),
         ) {
             Ok((pid, response)) => {
                 log::trace!("execute_claude_detached succeeded (PID: {pid})");
@@ -2335,6 +2361,7 @@ fn execute_summarization_claude(
     app: &AppHandle,
     prompt: &str,
     model: Option<&str>,
+    env_vars: &[(&str, &str)],
 ) -> Result<ContextSummaryResponse, String> {
     let cli_path = get_cli_binary_path(app)?;
 
@@ -2361,6 +2388,11 @@ fn execute_summarization_claude(
         "--json-schema",
         CONTEXT_SUMMARY_SCHEMA,
     ]);
+
+    // Add environment variables for OpenRouter
+    for (key, value) in env_vars {
+        cmd.env(key, value);
+    }
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2476,9 +2508,49 @@ pub async fn generate_context_from_session(
         .replace("{date}", &today)
         .replace("{conversation}", &conversation_history);
 
+    // Load preferences for OpenRouter configuration
+    let env_vars_storage = match crate::load_preferences(app.clone()).await {
+        Ok(prefs) => {
+            let mut vars = Vec::new();
+            if prefs.openrouter_enabled {
+                if let Some(key) = &prefs.openrouter_api_key {
+                    if !key.is_empty() {
+                        vars.push(("OPENROUTER_API_KEY", key.clone()));
+                    }
+                }
+                if let Some(url) = &prefs.openrouter_base_url {
+                    if !url.is_empty() {
+                        vars.push(("OPENROUTER_BASE_URL", url.clone()));
+                    }
+                }
+                if let Some(model) = &prefs.openrouter_model {
+                    if !model.is_empty() {
+                        vars.push(("OPENROUTER_MODEL", model.clone()));
+                    }
+                }
+            }
+            vars
+        }
+        Err(e) => {
+            log::warn!("Failed to load preferences for OpenRouter: {e}");
+            Vec::new()
+        }
+    };
+
+    // Convert to Vec<(&str, &str)> for the helper function
+    let env_vars_ref: Vec<(&str, &str)> = env_vars_storage
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect();
+
     // 4. Call Claude CLI with JSON schema (non-streaming)
     // If JSON parsing fails, use fallback slug from project + session name
-    let (summary, slug) = match execute_summarization_claude(&app, &prompt, model.as_deref()) {
+    let (summary, slug) = match execute_summarization_claude(
+        &app,
+        &prompt,
+        model.as_deref(),
+        &env_vars_ref,
+    ) {
         Ok(response) => {
             // Validate slug is not empty
             let slug = if response.slug.trim().is_empty() {
@@ -2863,6 +2935,7 @@ fn execute_digest_claude(
     app: &AppHandle,
     prompt: &str,
     model: &str,
+    env_vars: &[(&str, &str)],
 ) -> Result<SessionDigestResponse, String> {
     let cli_path = get_cli_binary_path(app)?;
 
@@ -2890,6 +2963,11 @@ fn execute_digest_claude(
         "--permission-mode",
         "plan", // Read-only mode - don't allow any tool use
     ]);
+
+    // Add environment variables for OpenRouter
+    for (key, value) in env_vars {
+        cmd.env(key, value);
+    }
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2986,8 +3064,28 @@ pub async fn generate_session_digest(
     // Build digest prompt
     let prompt = SESSION_DIGEST_PROMPT.replace("{conversation}", &conversation_history);
 
+    // Prepare OpenRouter env vars
+    let mut env_vars = Vec::new();
+    if prefs.openrouter_enabled {
+        if let Some(key) = &prefs.openrouter_api_key {
+            if !key.is_empty() {
+                env_vars.push(("OPENROUTER_API_KEY", key.as_str()));
+            }
+        }
+        if let Some(url) = &prefs.openrouter_base_url {
+            if !url.is_empty() {
+                env_vars.push(("OPENROUTER_BASE_URL", url.as_str()));
+            }
+        }
+        if let Some(model) = &prefs.openrouter_model {
+            if !model.is_empty() {
+                env_vars.push(("OPENROUTER_MODEL", model.as_str()));
+            }
+        }
+    }
+
     // Call Claude CLI with JSON schema (non-streaming)
-    execute_digest_claude(&app, &prompt, &prefs.session_recap_model)
+    execute_digest_claude(&app, &prompt, &prefs.session_recap_model, &env_vars)
 }
 
 /// Update a session's persisted digest
