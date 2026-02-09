@@ -6,6 +6,7 @@ import {
   type QuestionAnswer,
   type SetupScriptResult,
   type ThinkingLevel,
+  type EffortLevel,
   type PendingImage,
   type PendingFile,
   type PendingSkill,
@@ -22,7 +23,7 @@ import {
 import type { ReviewResponse } from '@/types/projects'
 
 /** Available Claude models */
-export type ClaudeModel = 'sonnet' | 'opus' | 'haiku'
+export type ClaudeModel = 'opus' | 'opus-4.5' | 'sonnet' | 'haiku'
 
 /** Default model to use when none is selected (fallback only - preferences take priority) */
 export const DEFAULT_MODEL: ClaudeModel = 'opus'
@@ -87,8 +88,14 @@ interface ChatUIState {
   // Manual thinking override per session (true if user changed thinking while in build/yolo)
   manualThinkingOverrides: Record<string, boolean>
 
+  // Effort level per session (for Opus 4.6 adaptive thinking)
+  effortLevels: Record<string, EffortLevel>
+
   // Selected model per session (for tracking what model was used)
   selectedModels: Record<string, string>
+
+  // Enabled MCP servers per session (server names that are active)
+  enabledMcpServers: Record<string, string[]>
 
   // Answered questions per session (to make them read-only after answering)
   answeredQuestions: Record<string, Set<string>>
@@ -271,8 +278,16 @@ interface ChatUIState {
   setManualThinkingOverride: (sessionId: string, override: boolean) => void
   hasManualThinkingOverride: (sessionId: string) => boolean
 
+  // Actions - Effort level (session-based, for Opus 4.6 adaptive thinking)
+  setEffortLevel: (sessionId: string, level: EffortLevel) => void
+  getEffortLevel: (sessionId: string) => EffortLevel
+
   // Actions - Selected model (session-based)
   setSelectedModel: (sessionId: string, model: string) => void
+
+  // Actions - MCP servers (session-based)
+  setEnabledMcpServers: (sessionId: string, servers: string[]) => void
+  toggleMcpServer: (sessionId: string, serverName: string) => void
 
   // Actions - Question answering (session-based)
   markQuestionAnswered: (
@@ -448,7 +463,9 @@ export const useChatStore = create<ChatUIState>()(
       executionModes: {},
       thinkingLevels: {},
       manualThinkingOverrides: {},
+      effortLevels: {},
       selectedModels: {},
+      enabledMcpServers: {},
       answeredQuestions: {},
       submittedAnswers: {},
       errors: {},
@@ -1057,6 +1074,21 @@ export const useChatStore = create<ChatUIState>()(
       hasManualThinkingOverride: sessionId =>
         get().manualThinkingOverrides[sessionId] ?? false,
 
+      // Effort level (session-based, for Opus 4.6 adaptive thinking)
+      setEffortLevel: (sessionId, level) =>
+        set(
+          state => ({
+            effortLevels: {
+              ...state.effortLevels,
+              [sessionId]: level,
+            },
+          }),
+          undefined,
+          'setEffortLevel'
+        ),
+
+      getEffortLevel: sessionId => get().effortLevels[sessionId] ?? 'high',
+
       // Selected model (session-based)
       setSelectedModel: (sessionId, model) =>
         set(
@@ -1068,6 +1100,37 @@ export const useChatStore = create<ChatUIState>()(
           }),
           undefined,
           'setSelectedModel'
+        ),
+
+      // MCP servers (session-based)
+      setEnabledMcpServers: (sessionId, servers) =>
+        set(
+          state => ({
+            enabledMcpServers: {
+              ...state.enabledMcpServers,
+              [sessionId]: servers,
+            },
+          }),
+          undefined,
+          'setEnabledMcpServers'
+        ),
+
+      toggleMcpServer: (sessionId, serverName) =>
+        set(
+          state => {
+            const current = state.enabledMcpServers[sessionId] ?? []
+            const updated = current.includes(serverName)
+              ? current.filter(n => n !== serverName)
+              : [...current, serverName]
+            return {
+              enabledMcpServers: {
+                ...state.enabledMcpServers,
+                [sessionId]: updated,
+              },
+            }
+          },
+          undefined,
+          'toggleMcpServer'
         ),
 
       // Question answering (session-based)
@@ -1616,6 +1679,9 @@ export const useChatStore = create<ChatUIState>()(
             const { [sessionId]: _fixed, ...restFixed } = state.fixedFindings
             const { [sessionId]: _manual, ...restManual } =
               state.manualThinkingOverrides
+            const { [sessionId]: _effort, ...restEffort } = state.effortLevels
+            const { [sessionId]: _mcp, ...restMcp } =
+              state.enabledMcpServers
 
             return {
               approvedTools: restApproved,
@@ -1627,6 +1693,8 @@ export const useChatStore = create<ChatUIState>()(
               submittedAnswers: restSubmitted,
               fixedFindings: restFixed,
               manualThinkingOverrides: restManual,
+              effortLevels: restEffort,
+              enabledMcpServers: restMcp,
             }
           },
           undefined,

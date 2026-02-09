@@ -55,6 +55,7 @@ import { usePreferences, useSavePreferences } from '@/services/preferences'
 import type {
   ToolCall,
   ThinkingLevel,
+  EffortLevel,
   ContentBlock,
   PendingImage,
   PendingTextFile,
@@ -95,8 +96,13 @@ import {
   type VirtualizedMessageListHandle,
 } from './VirtualizedMessageList'
 import { useUIStore } from '@/store/ui-store'
+import { useProjectsStore } from '@/store/projects-store'
+import { useMcpServers, buildMcpConfigJson } from '@/services/mcp'
+import type { McpServerInfo } from '@/types/chat'
 import { useGitStatus } from '@/services/git-status'
 import { isNativeApp } from '@/lib/environment'
+import { supportsAdaptiveThinking } from '@/lib/model-utils'
+import { useClaudeCliStatus } from '@/services/claude-cli'
 import { usePrStatus, usePrStatusEvents } from '@/services/pr-status'
 import type { PrDisplayStatus, CheckStatus } from '@/types/pr-status'
 import type { QueuedMessage, ExecutionMode, Session } from '@/types/chat'
@@ -441,6 +447,35 @@ export function ChatWindow({
     sessionThinkingLevel ??
     defaultThinkingLevel
 
+  // Per-session effort level, falls back to preferences default
+  const defaultEffortLevel =
+    (preferences?.default_effort_level as EffortLevel) ?? 'high'
+  const sessionEffortLevel = useChatStore(state =>
+    deferredSessionId ? state.effortLevels[deferredSessionId] : undefined
+  )
+  const selectedEffortLevel: EffortLevel = sessionEffortLevel ?? defaultEffortLevel
+
+  // MCP servers: fetch available servers and get per-session enabled state
+  const { data: mcpServersData } = useMcpServers(activeWorktreePath)
+  const availableMcpServers = mcpServersData ?? []
+  const sessionEnabledMcpServers = useChatStore(state =>
+    deferredSessionId
+      ? state.enabledMcpServers[deferredSessionId]
+      : undefined
+  )
+  const enabledMcpServers =
+    sessionEnabledMcpServers ??
+    project?.enabled_mcp_servers ??
+    preferences?.default_enabled_mcp_servers ??
+    []
+
+  // CLI version for adaptive thinking feature detection
+  const { data: cliStatus } = useClaudeCliStatus()
+  const useAdaptiveThinkingFlag = supportsAdaptiveThinking(
+    selectedModel,
+    cliStatus?.version ?? null
+  )
+
   const isSending = isSendingForSession
 
   // PERFORMANCE: Content selectors use deferredSessionId to prevent sync re-render cascade
@@ -573,7 +608,11 @@ export function ChatWindow({
   const activeWorktreePathRef = useRef(activeWorktreePath)
   const selectedModelRef = useRef(selectedModel)
   const selectedThinkingLevelRef = useRef(selectedThinkingLevel)
+  const selectedEffortLevelRef = useRef(selectedEffortLevel)
+  const useAdaptiveThinkingRef = useRef(useAdaptiveThinkingFlag)
   const executionModeRef = useRef(executionMode)
+  const enabledMcpServersRef = useRef(enabledMcpServers)
+  const mcpServersDataRef = useRef<McpServerInfo[]>(availableMcpServers)
 
   // Keep refs in sync with current values (runs on every render, but cheap)
   activeSessionIdRef.current = activeSessionId
@@ -581,7 +620,21 @@ export function ChatWindow({
   activeWorktreePathRef.current = activeWorktreePath
   selectedModelRef.current = selectedModel
   selectedThinkingLevelRef.current = selectedThinkingLevel
+  selectedEffortLevelRef.current = selectedEffortLevel
+  useAdaptiveThinkingRef.current = useAdaptiveThinkingFlag
   executionModeRef.current = executionMode
+  enabledMcpServersRef.current = enabledMcpServers
+  mcpServersDataRef.current = availableMcpServers
+
+  // Stable callback for useMessageHandlers to build MCP config from current refs
+  const getMcpConfig = useCallback(
+    () =>
+      buildMcpConfigJson(
+        mcpServersDataRef.current,
+        enabledMcpServersRef.current
+      ),
+    []
+  )
 
   // Ref for approve button (passed to VirtualizedMessageList)
   const approveButtonRef = useRef<HTMLButtonElement>(null)
@@ -833,8 +886,8 @@ export function ChatWindow({
             useChatStore
               .getState()
               .setActiveSession(activeWorktreeId, session.id)
-            // In canvas-only mode, open the new session in a modal
-            if (canvasOnlyMode) {
+            // When in a modal or canvas-only mode, notify parent to update modal session
+            if (isModal || canvasOnlyMode) {
               window.dispatchEvent(
                 new CustomEvent('open-session-modal', {
                   detail: { sessionId: session.id },
@@ -849,7 +902,7 @@ export function ChatWindow({
     window.addEventListener('create-new-session', handleCreateNewSession)
     return () =>
       window.removeEventListener('create-new-session', handleCreateNewSession)
-  }, [activeWorktreeId, activeWorktreePath, createSession, canvasOnlyMode])
+  }, [activeWorktreeId, activeWorktreePath, createSession, isModal, canvasOnlyMode])
 
   // Listen for cycle-execution-mode event from keybinding (SHIFT+TAB)
   useEffect(() => {
@@ -1024,6 +1077,8 @@ export function ChatWindow({
           executionMode: queuedMsg.executionMode,
           thinkingLevel: queuedMsg.thinkingLevel,
           disableThinkingForMode: queuedMsg.disableThinkingForMode,
+          effortLevel: queuedMsg.effortLevel,
+          mcpConfig: queuedMsg.mcpConfig,
           parallelExecutionPromptEnabled:
             preferences?.parallel_execution_prompt_enabled ?? false,
           aiLanguage: preferences?.ai_language,
@@ -1106,6 +1161,13 @@ export function ChatWindow({
           executionMode: 'build',
           thinkingLevel,
           disableThinkingForMode: thinkingLevel !== 'off' && !hasManualOverride,
+          effortLevel: useAdaptiveThinkingRef.current
+            ? selectedEffortLevelRef.current
+            : undefined,
+          mcpConfig: buildMcpConfigJson(
+            mcpServersDataRef.current,
+            enabledMcpServersRef.current
+          ),
           parallelExecutionPromptEnabled:
             preferences?.parallel_execution_prompt_enabled ?? false,
           aiLanguage: preferences?.ai_language,
@@ -1207,6 +1269,13 @@ export function ChatWindow({
         thinkingLevel: thinkingLvl,
         disableThinkingForMode:
           mode !== 'plan' && thinkingLvl !== 'off' && !hasManualOverride,
+        effortLevel: useAdaptiveThinkingRef.current
+          ? selectedEffortLevelRef.current
+          : undefined,
+        mcpConfig: buildMcpConfigJson(
+          mcpServersDataRef.current,
+          enabledMcpServersRef.current
+        ),
         queuedAt: Date.now(),
       }
 
@@ -1350,6 +1419,29 @@ export function ChatWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mutate is stable, refs used for IDs
     []
   )
+
+  const handleToolbarEffortLevelChange = useCallback(
+    (level: EffortLevel) => {
+      const sessionId = activeSessionIdRef.current
+      if (!sessionId) return
+      useChatStore.getState().setEffortLevel(sessionId, level)
+    },
+    []
+  )
+
+  const handleToggleMcpServer = useCallback(
+    (serverName: string) => {
+      const sessionId = activeSessionIdRef.current
+      if (!sessionId) return
+      useChatStore.getState().toggleMcpServer(sessionId, serverName)
+    },
+    []
+  )
+
+  const handleOpenProjectSettings = useCallback(() => {
+    if (!worktree?.project_id) return
+    useProjectsStore.getState().openProjectSettings(worktree.project_id)
+  }, [worktree?.project_id])
 
   const handleToolbarSetExecutionMode = useCallback(
     (mode: ExecutionMode) => {
@@ -1550,6 +1642,13 @@ Begin your investigation now.`
         model: investigateModel,
         executionMode: executionModeRef.current,
         thinkingLevel: selectedThinkingLevelRef.current,
+        effortLevel: useAdaptiveThinkingRef.current
+          ? selectedEffortLevelRef.current
+          : undefined,
+        mcpConfig: buildMcpConfigJson(
+          mcpServersDataRef.current,
+          enabledMcpServersRef.current
+        ),
         parallelExecutionPromptEnabled:
           preferences?.parallel_execution_prompt_enabled ?? false,
         aiLanguage: preferences?.ai_language,
@@ -1712,6 +1811,9 @@ Begin your investigation now.`
     selectedModelRef,
     executionModeRef,
     selectedThinkingLevelRef,
+    selectedEffortLevelRef,
+    useAdaptiveThinkingRef,
+    getMcpConfig,
     sendMessage,
     queryClient,
     scrollToBottom,
@@ -1818,6 +1920,13 @@ Begin your investigation now.`
             thinkingLevel: thinkingLvl,
             // Build mode: disable thinking if preference enabled and no manual override
             disableThinkingForMode: thinkingLvl !== 'off' && !hasManualOverride,
+            effortLevel: useAdaptiveThinkingRef.current
+              ? selectedEffortLevelRef.current
+              : undefined,
+            mcpConfig: buildMcpConfigJson(
+              mcpServersDataRef.current,
+              enabledMcpServersRef.current
+            ),
             parallelExecutionPromptEnabled:
               preferences?.parallel_execution_prompt_enabled ?? false,
             aiLanguage: preferences?.ai_language,
@@ -1929,6 +2038,13 @@ Begin your investigation now.`
         executionMode: executionModeRef.current,
         thinkingLevel: selectedThinkingLevelRef.current,
         disableThinkingForMode: false,
+        effortLevel: useAdaptiveThinkingRef.current
+          ? selectedEffortLevelRef.current
+          : undefined,
+        mcpConfig: buildMcpConfigJson(
+          mcpServersDataRef.current,
+          enabledMcpServersRef.current
+        ),
         queuedAt: Date.now(),
       }
 
@@ -2320,11 +2436,13 @@ Begin your investigation now.`
                         executionMode={executionMode}
                         selectedModel={selectedModel}
                         selectedThinkingLevel={selectedThinkingLevel}
+                        selectedEffortLevel={selectedEffortLevel}
                         thinkingOverrideActive={
                           executionMode !== 'plan' &&
-                          selectedThinkingLevel !== 'off' &&
+                          (useAdaptiveThinkingFlag || selectedThinkingLevel !== 'off') &&
                           !hasManualThinkingOverride
                         }
+                        useAdaptiveThinking={useAdaptiveThinkingFlag}
                         hasBranchUpdates={hasBranchUpdates}
                         behindCount={behindCount}
                         aheadCount={aheadCount}
@@ -2361,8 +2479,13 @@ Begin your investigation now.`
                         onSetDiffRequest={setDiffRequest}
                         onModelChange={handleToolbarModelChange}
                         onThinkingLevelChange={handleToolbarThinkingLevelChange}
+                        onEffortLevelChange={handleToolbarEffortLevelChange}
                         onSetExecutionMode={handleToolbarSetExecutionMode}
                         onCancel={handleCancel}
+                        availableMcpServers={availableMcpServers}
+                        enabledMcpServers={enabledMcpServers}
+                        onToggleMcpServer={handleToggleMcpServer}
+                        onOpenProjectSettings={handleOpenProjectSettings}
                       />
                     </form>
                   </div>
@@ -2493,6 +2616,13 @@ Begin your investigation now.`
                   executionMode: 'build',
                   thinkingLevel: selectedThinkingLevelRef.current,
                   disableThinkingForMode: true,
+                  effortLevel: useAdaptiveThinkingRef.current
+                    ? selectedEffortLevelRef.current
+                    : undefined,
+                  mcpConfig: buildMcpConfigJson(
+                    mcpServersDataRef.current,
+                    enabledMcpServersRef.current
+                  ),
                   queuedAt: Date.now(),
                 }
 
@@ -2543,6 +2673,13 @@ Begin your investigation now.`
                   executionMode: 'yolo',
                   thinkingLevel: selectedThinkingLevelRef.current,
                   disableThinkingForMode: true,
+                  effortLevel: useAdaptiveThinkingRef.current
+                    ? selectedEffortLevelRef.current
+                    : undefined,
+                  mcpConfig: buildMcpConfigJson(
+                    mcpServersDataRef.current,
+                    enabledMcpServersRef.current
+                  ),
                   queuedAt: Date.now(),
                 }
 
@@ -2610,6 +2747,13 @@ Begin your investigation now.`
                   executionMode: 'build',
                   thinkingLevel: selectedThinkingLevelRef.current,
                   disableThinkingForMode: true,
+                  effortLevel: useAdaptiveThinkingRef.current
+                    ? selectedEffortLevelRef.current
+                    : undefined,
+                  mcpConfig: buildMcpConfigJson(
+                    mcpServersDataRef.current,
+                    enabledMcpServersRef.current
+                  ),
                   queuedAt: Date.now(),
                 }
 
@@ -2660,6 +2804,13 @@ Begin your investigation now.`
                   executionMode: 'yolo',
                   thinkingLevel: selectedThinkingLevelRef.current,
                   disableThinkingForMode: true,
+                  effortLevel: useAdaptiveThinkingRef.current
+                    ? selectedEffortLevelRef.current
+                    : undefined,
+                  mcpConfig: buildMcpConfigJson(
+                    mcpServersDataRef.current,
+                    enabledMcpServersRef.current
+                  ),
                   queuedAt: Date.now(),
                 }
 

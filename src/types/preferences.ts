@@ -1,4 +1,4 @@
-import type { ThinkingLevel } from './chat'
+import type { ThinkingLevel, EffortLevel } from './chat'
 import { DEFAULT_KEYBINDINGS, type KeybindingsMap } from './keybindings'
 
 // =============================================================================
@@ -110,6 +110,10 @@ export const DEFAULT_PR_CONTENT_PROMPT = `<task>Generate a pull request title an
 <target_branch>{target_branch}</target_branch>
 <commit_count>{commit_count}</commit_count>
 </context>
+
+<related_context>
+{context}
+</related_context>
 
 <commits>
 {commits}
@@ -238,6 +242,7 @@ export interface AppPreferences {
   theme: string
   selected_model: ClaudeModel // Claude model: 'opus' | 'sonnet' | 'haiku'
   thinking_level: ThinkingLevel // Thinking level: 'off' | 'think' | 'megathink' | 'ultrathink'
+  default_effort_level: EffortLevel // Effort level for Opus 4.6 adaptive thinking: 'low' | 'medium' | 'high' | 'max'
   terminal: TerminalApp // Terminal app: 'terminal' | 'warp' | 'ghostty'
   editor: EditorApp // Editor app: 'vscode' | 'cursor' | 'xcode'
   auto_branch_naming: boolean // Automatically generate branch names from first message
@@ -277,6 +282,8 @@ export interface AppPreferences {
   auto_archive_on_pr_merged: boolean // Auto-archive worktrees when their PR is merged
   show_keybinding_hints: boolean // Show keyboard shortcut hints at bottom of canvas views
   debug_mode_enabled: boolean // Show debug panel in chat sessions
+  default_enabled_mcp_servers: string[] // MCP server names enabled by default (empty = none)
+  has_seen_feature_tour: boolean // Whether user has seen the feature tour onboarding
   custom_api_enabled: boolean // Enable custom API configuration (for OpenRouter, etc.)
   anthropic_base_url: string | null // Custom API base URL (e.g. https://openrouter.ai/api)
   anthropic_auth_token: string | null // Custom auth token (sent as Authorization: Bearer)
@@ -295,10 +302,11 @@ export const fileEditModeOptions: { value: FileEditMode; label: string }[] = [
   { value: 'external', label: 'External editor' },
 ]
 
-export type ClaudeModel = 'opus' | 'sonnet' | 'haiku'
+export type ClaudeModel = 'opus' | 'opus-4.5' | 'sonnet' | 'haiku'
 
 export const modelOptions: { value: ClaudeModel; label: string }[] = [
   { value: 'opus', label: 'Claude Opus' },
+  { value: 'opus-4.5', label: 'Claude Opus 4.5' },
   { value: 'sonnet', label: 'Claude Sonnet' },
   { value: 'haiku', label: 'Claude Haiku' },
 ]
@@ -308,6 +316,17 @@ export const thinkingLevelOptions: { value: ThinkingLevel; label: string }[] = [
   { value: 'think', label: 'Think (4K)' },
   { value: 'megathink', label: 'Megathink (10K)' },
   { value: 'ultrathink', label: 'Ultrathink (32K)' },
+]
+
+export const effortLevelOptions: {
+  value: EffortLevel
+  label: string
+  description: string
+}[] = [
+  { value: 'low', label: 'Low', description: 'Minimal thinking' },
+  { value: 'medium', label: 'Medium', description: 'Moderate thinking' },
+  { value: 'high', label: 'High', description: 'Deep reasoning' },
+  { value: 'max', label: 'Max', description: 'No limits' },
 ]
 
 export type TerminalApp =
@@ -466,6 +485,7 @@ export const defaultPreferences: AppPreferences = {
   theme: 'system',
   selected_model: 'opus',
   thinking_level: 'ultrathink',
+  default_effort_level: 'high',
   terminal: 'terminal',
   editor: 'vscode',
   auto_branch_naming: true,
@@ -482,7 +502,7 @@ export const defaultPreferences: AppPreferences = {
   archive_retention_days: 30,
   session_grouping_enabled: true,
   canvas_enabled: true,
-  canvas_only_mode: false,
+  canvas_only_mode: true,
   syntax_theme_dark: 'vitesse-black',
   syntax_theme_light: 'github-light',
   disable_thinking_in_non_plan_modes: true, // Default: only plan mode uses thinking
@@ -505,6 +525,8 @@ export const defaultPreferences: AppPreferences = {
   auto_archive_on_pr_merged: true, // Default: enabled
   show_keybinding_hints: true, // Default: enabled
   debug_mode_enabled: false, // Default: disabled
+  default_enabled_mcp_servers: [], // Default: no MCP servers enabled
+  has_seen_feature_tour: false, // Default: not seen
   custom_api_enabled: false, // Default: disabled
   anthropic_base_url: null, // Default: no custom base URL
   anthropic_auth_token: null, // Default: no custom auth token

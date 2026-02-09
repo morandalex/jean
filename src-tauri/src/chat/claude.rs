@@ -1,6 +1,8 @@
 use tauri::Manager;
 
-use super::types::{CompactMetadata, ContentBlock, ThinkingLevel, ToolCall, UsageData};
+use super::types::{
+    CompactMetadata, ContentBlock, EffortLevel, ThinkingLevel, ToolCall, UsageData,
+};
 use crate::http_server::EmitExt;
 use crate::projects::github_issues::{
     get_github_contexts_dir, get_worktree_issue_refs, get_worktree_pr_refs,
@@ -147,10 +149,12 @@ fn build_claude_args(
     model: Option<&str>,
     execution_mode: Option<&str>,
     thinking_level: Option<&ThinkingLevel>,
+    effort_level: Option<&EffortLevel>,
     allowed_tools: Option<&[String]>,
     disable_thinking_in_non_plan_modes: bool,
     parallel_execution_prompt_enabled: bool,
     ai_language: Option<&str>,
+    mcp_config: Option<&str>,
     custom_api_env_vars: Option<&[(String, String)]>,
 ) -> (Vec<String>, Vec<(String, String)>) {
     let mut args = Vec::new();
@@ -214,32 +218,47 @@ fn build_claude_args(
     args.push("--permission-mode".to_string());
     args.push(perm_mode.to_string());
 
-    // Thinking configuration
-    // If disable_thinking_in_non_plan_modes is true and mode is build/yolo, force thinking off
-    let effective_thinking_level = if disable_thinking_in_non_plan_modes {
+    // Thinking/Effort configuration
+    // If disable_thinking_in_non_plan_modes is true and mode is build/yolo, force off
+    let is_non_plan_override = disable_thinking_in_non_plan_modes && {
         let mode = execution_mode.unwrap_or("plan");
-        if mode == "build" || mode == "yolo" {
-            // Override to off for non-plan modes
+        mode == "build" || mode == "yolo"
+    };
+
+    if let Some(effort) = effort_level {
+        // Opus 4.6 adaptive thinking: use effort parameter via --settings JSON
+        let effective_effort = if is_non_plan_override {
+            &EffortLevel::Off
+        } else {
+            effort
+        };
+
+        if let Some(effort_value) = effective_effort.effort_value() {
+            let settings = format!(r#"{{"effortLevel": "{effort_value}"}}"#);
+            args.push("--settings".to_string());
+            args.push(settings);
+        }
+        // If Off, don't send any thinking/effort settings
+    } else {
+        // Traditional thinking levels (Opus 4.5, Sonnet, Haiku)
+        let effective_thinking_level = if is_non_plan_override {
             Some(&ThinkingLevel::Off)
         } else {
             thinking_level
-        }
-    } else {
-        thinking_level
-    };
-
-    // Thinking configuration via --settings (only thinking, no permissions to avoid overwriting)
-    if let Some(level) = effective_thinking_level {
-        let settings = if level.is_enabled() {
-            r#"{"alwaysThinkingEnabled": true}"#
-        } else {
-            r#"{"alwaysThinkingEnabled": false}"#
         };
-        args.push("--settings".to_string());
-        args.push(settings.to_string());
 
-        if let Some(tokens) = level.thinking_tokens() {
-            env_vars.push(("MAX_THINKING_TOKENS".to_string(), tokens.to_string()));
+        if let Some(level) = effective_thinking_level {
+            let settings = if level.is_enabled() {
+                r#"{"alwaysThinkingEnabled": true}"#
+            } else {
+                r#"{"alwaysThinkingEnabled": false}"#
+            };
+            args.push("--settings".to_string());
+            args.push(settings.to_string());
+
+            if let Some(tokens) = level.thinking_tokens() {
+                env_vars.push(("MAX_THINKING_TOKENS".to_string(), tokens.to_string()));
+            }
         }
     }
 
@@ -259,6 +278,14 @@ fn build_claude_args(
     args.push("Bash(*gh-cli/gh*)".to_string());
     args.push("--allowedTools".to_string());
     args.push("Bash(*claude-cli/claude*)".to_string());
+
+    // MCP server configuration
+    if let Some(config) = mcp_config {
+        if !config.is_empty() {
+            args.push("--mcp-config".to_string());
+            args.push(config.to_string());
+        }
+    }
 
     // Build combined system prompt parts
     // Claude CLI only uses the LAST --append-system-prompt, so we must combine all prompts
@@ -515,10 +542,12 @@ pub fn execute_claude_detached(
     model: Option<&str>,
     execution_mode: Option<&str>,
     thinking_level: Option<&ThinkingLevel>,
+    effort_level: Option<&EffortLevel>,
     allowed_tools: Option<&[String]>,
     disable_thinking_in_non_plan_modes: bool,
     parallel_execution_prompt_enabled: bool,
     ai_language: Option<&str>,
+    mcp_config: Option<&str>,
     custom_api_env_vars: Option<&[(String, String)]>,
 ) -> Result<(u32, ClaudeResponse), String> {
     use super::detached::spawn_detached_claude;
@@ -565,10 +594,12 @@ pub fn execute_claude_detached(
         model,
         execution_mode,
         thinking_level,
+        effort_level,
         allowed_tools,
         disable_thinking_in_non_plan_modes,
         parallel_execution_prompt_enabled,
         ai_language,
+        mcp_config,
         custom_api_env_vars,
     );
 

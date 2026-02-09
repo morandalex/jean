@@ -118,6 +118,9 @@ describe('preferences service', () => {
         canvas_only_mode: false,
         show_keybinding_hints: true,
         debug_mode_enabled: false,
+        default_effort_level: 'high',
+        default_enabled_mcp_servers: [],
+        has_seen_feature_tour: false,
       }
       vi.mocked(invoke).mockResolvedValueOnce(mockPreferences)
 
@@ -206,6 +209,9 @@ describe('preferences service', () => {
         canvas_only_mode: false,
         show_keybinding_hints: true,
         debug_mode_enabled: false,
+        default_effort_level: 'high',
+        default_enabled_mcp_servers: [],
+        has_seen_feature_tour: false,
       }
       vi.mocked(invoke).mockResolvedValueOnce(prefsWithOldBinding)
 
@@ -271,6 +277,9 @@ describe('preferences service', () => {
         canvas_only_mode: false,
         show_keybinding_hints: true,
         debug_mode_enabled: false,
+        default_effort_level: 'high',
+        default_enabled_mcp_servers: [],
+        has_seen_feature_tour: false,
       }
 
       const { result } = renderHook(() => useSavePreferences(), {
@@ -334,6 +343,9 @@ describe('preferences service', () => {
         canvas_only_mode: false,
         show_keybinding_hints: true,
         debug_mode_enabled: false,
+        default_effort_level: 'high',
+        default_enabled_mcp_servers: [],
+        has_seen_feature_tour: false,
       }
 
       const { result } = renderHook(() => useSavePreferences(), {
@@ -397,6 +409,9 @@ describe('preferences service', () => {
         canvas_only_mode: false,
         show_keybinding_hints: true,
         debug_mode_enabled: false,
+        default_effort_level: 'high',
+        default_enabled_mcp_servers: [],
+        has_seen_feature_tour: false,
       }
 
       const { result } = renderHook(() => useSavePreferences(), {
@@ -458,6 +473,9 @@ describe('preferences service', () => {
         canvas_only_mode: false,
         show_keybinding_hints: true,
         debug_mode_enabled: false,
+        default_effort_level: 'high',
+        default_enabled_mcp_servers: [],
+        has_seen_feature_tour: false,
       }
 
       const { result } = renderHook(() => useSavePreferences(), {

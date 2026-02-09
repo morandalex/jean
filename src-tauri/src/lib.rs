@@ -77,6 +77,8 @@ pub struct AppPreferences {
     pub selected_model: String, // Claude model: opus, sonnet, haiku
     #[serde(default = "default_thinking_level")]
     pub thinking_level: String, // Thinking level: off, think, megathink, ultrathink
+    #[serde(default = "default_effort_level")]
+    pub default_effort_level: String, // Effort level for Opus 4.6: low, medium, high, max
     #[serde(default = "default_terminal")]
     pub terminal: String, // Terminal app: terminal, warp, ghostty
     #[serde(default = "default_editor")]
@@ -109,7 +111,7 @@ pub struct AppPreferences {
     pub session_grouping_enabled: bool, // Group session tabs by status when >3 sessions
     #[serde(default = "default_canvas_enabled")]
     pub canvas_enabled: bool, // Show the canvas tab for session overview
-    #[serde(default)]
+    #[serde(default = "default_canvas_only_mode")]
     pub canvas_only_mode: bool, // Always show canvas view, hide session tabs
     #[serde(default = "default_syntax_theme_dark")]
     pub syntax_theme_dark: String, // Syntax highlighting theme for dark mode
@@ -154,6 +156,10 @@ pub struct AppPreferences {
     #[serde(default)]
     pub debug_mode_enabled: bool, // Show debug panel in chat sessions (default: false)
     #[serde(default)]
+    pub default_enabled_mcp_servers: Vec<String>, // MCP server names enabled by default (empty = none)
+    #[serde(default)]
+    pub has_seen_feature_tour: bool, // Whether user has seen the feature tour onboarding
+    #[serde(default)]
     pub custom_api_enabled: bool, // Enable custom API configuration (default: false)
     #[serde(default)]
     pub anthropic_base_url: Option<String>, // Custom API base URL (e.g. https://openrouter.ai/api)
@@ -193,6 +199,10 @@ fn default_canvas_enabled() -> bool {
     true // Enabled by default
 }
 
+fn default_canvas_only_mode() -> bool {
+    true // Canvas-only by default for new installations
+}
+
 fn default_session_naming_model() -> String {
     "haiku".to_string() // Use Haiku by default for fast, cheap session name generation
 }
@@ -215,6 +225,10 @@ fn default_model() -> String {
 
 fn default_thinking_level() -> String {
     "ultrathink".to_string()
+}
+
+fn default_effort_level() -> String {
+    "high".to_string()
 }
 
 fn default_terminal() -> String {
@@ -573,7 +587,7 @@ impl Default for AppPreferences {
             archive_retention_days: default_archive_retention_days(),
             session_grouping_enabled: default_session_grouping_enabled(),
             canvas_enabled: default_canvas_enabled(),
-            canvas_only_mode: false,
+            canvas_only_mode: default_canvas_only_mode(),
             syntax_theme_dark: default_syntax_theme_dark(),
             syntax_theme_light: default_syntax_theme_light(),
             disable_thinking_in_non_plan_modes: default_disable_thinking_in_non_plan_modes(),
@@ -595,6 +609,9 @@ impl Default for AppPreferences {
             auto_archive_on_pr_merged: default_auto_archive_on_pr_merged(),
             show_keybinding_hints: default_show_keybinding_hints(),
             debug_mode_enabled: false,
+            default_effort_level: default_effort_level(),
+            default_enabled_mcp_servers: Vec::new(),
+            has_seen_feature_tour: false,
             custom_api_enabled: false,
             anthropic_base_url: None,
             anthropic_auth_token: None,
@@ -640,7 +657,7 @@ pub struct UIState {
     #[serde(default)]
     pub left_sidebar_size: Option<f64>,
 
-    /// Left sidebar visibility, defaults to true
+    /// Left sidebar visibility, defaults to false
     #[serde(default)]
     pub left_sidebar_visible: Option<bool>,
 
@@ -672,6 +689,10 @@ pub struct UIState {
     #[serde(default)]
     pub modal_terminal_width: Option<f64>,
 
+    /// Last-accessed timestamps per project for recency sorting (projectId → unix ms)
+    #[serde(default)]
+    pub project_access_timestamps: std::collections::HashMap<String, f64>,
+
     /// Version for future migration support
     #[serde(default = "default_ui_state_version")]
     pub version: u32,
@@ -698,6 +719,7 @@ impl Default for UIState {
             pending_digest_session_ids: Vec::new(),
             modal_terminal_open: std::collections::HashMap::new(),
             modal_terminal_width: None,
+            project_access_timestamps: std::collections::HashMap::new(),
             version: default_ui_state_version(),
         }
     }
@@ -1083,8 +1105,14 @@ async fn start_http_server(
     }
 
     // Start the server
-    let handle =
-        http_server::server::start_server(app.clone(), actual_port, token, localhost_only, token_required).await?;
+    let handle = http_server::server::start_server(
+        app.clone(),
+        actual_port,
+        token,
+        localhost_only,
+        token_required,
+    )
+    .await?;
     let status = http_server::server::ServerStatus {
         running: true,
         url: Some(handle.url.clone()),
@@ -1170,7 +1198,8 @@ async fn start_http_server_headless(
 
     // Start the server
     let handle =
-        http_server::server::start_server(app.clone(), port, token, localhost_only, token_required).await?;
+        http_server::server::start_server(app.clone(), port, token, localhost_only, token_required)
+            .await?;
     let status = http_server::server::ServerStatus {
         running: true,
         url: Some(handle.url.clone()),
@@ -1726,6 +1755,7 @@ pub fn run() {
             chat::set_active_session,
             // Chat commands - Session-based messaging
             chat::send_chat_message,
+            chat::get_mcp_servers,
             chat::clear_session_history,
             chat::set_session_model,
             chat::set_session_thinking_level,
