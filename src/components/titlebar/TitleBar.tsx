@@ -1,8 +1,9 @@
 import type React from 'react'
+import { useState, useEffect } from 'react'
 import { cn } from '@/lib/utils'
 import { MacOSWindowControls } from './MacOSWindowControls'
 import { WindowsWindowControls } from './WindowsWindowControls'
-import { isMacOS } from '@/lib/platform'
+import { isMacOS, openExternal } from '@/lib/platform'
 import { Button } from '@/components/ui/button'
 import {
   Tooltip,
@@ -12,7 +13,6 @@ import {
 import { useUIStore } from '@/store/ui-store'
 import { useCommandContext } from '@/lib/commands'
 import { Heart, PanelLeft, PanelLeftClose, Plus, Settings } from 'lucide-react'
-import { openUrl } from '@tauri-apps/plugin-opener'
 import { usePreferences } from '@/services/preferences'
 import { formatShortcutDisplay, DEFAULT_KEYBINDINGS } from '@/types/keybindings'
 import { isNativeApp } from '@/lib/environment'
@@ -31,7 +31,7 @@ export function TitleBar({
 }: TitleBarProps) {
   const { leftSidebarVisible, toggleLeftSidebar } = useUIStore()
   const setAddProjectDialogOpen = useProjectsStore(
-    (s) => s.setAddProjectDialogOpen
+    s => s.setAddProjectDialogOpen
   )
   const commandContext = useCommandContext()
   const { data: preferences } = usePreferences()
@@ -42,11 +42,21 @@ export function TitleBar({
   )
   const native = isNativeApp()
 
+  const [appVersion, setAppVersion] = useState<string>('')
+  useEffect(() => {
+    if (native) {
+      import('@tauri-apps/api/app').then(({ getVersion }) =>
+        getVersion().then(setAppVersion)
+      )
+    }
+  }, [native])
+
   return (
     <div
       {...(native ? { 'data-tauri-drag-region': true } : {})}
       className={cn(
         'relative flex h-8 w-full shrink-0 items-center justify-between bg-sidebar',
+        native && !isMacOS && 'z-[60]',
         className
       )}
     >
@@ -124,7 +134,7 @@ export function TitleBar({
             <TooltipTrigger asChild>
               <Button
                 onClick={() =>
-                  openUrl('https://coollabs.io/sponsorships/?utm_source=jean')
+                  openExternal('https://jean.build/sponsorships/')
                 }
                 variant="ghost"
                 size="icon"
@@ -147,8 +157,15 @@ export function TitleBar({
         </div>
       )}
 
-      {/* Right side - Windows/Linux window controls */}
-      {native && !isMacOS && <WindowsWindowControls />}
+      {/* Right side - Version + Windows/Linux window controls */}
+      <div className="flex items-center">
+        {appVersion && (
+          <span className="pr-2 text-[0.625rem] text-foreground/40">
+            v{appVersion}
+          </span>
+        )}
+        {native && !isMacOS && <WindowsWindowControls />}
+      </div>
     </div>
   )
 }

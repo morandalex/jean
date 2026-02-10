@@ -43,6 +43,9 @@ export function MainWindowContent({
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't intercept if a modal is open
       if (useUIStore.getState().featureTourOpen) return
+      // Don't intercept Enter from input elements (e.g. preferences font size)
+      const tag = (e.target as HTMLElement)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable) return
       if (e.key === 'Enter') {
         e.preventDefault()
         setAddProjectDialogOpen(true)
@@ -62,7 +65,10 @@ export function MainWindowContent({
       {activeWorktreePath ? (
         <ChatWindow />
       ) : selectedProjectId ? (
-        <WorktreeDashboard key={selectedProjectId} projectId={selectedProjectId} />
+        <WorktreeDashboard
+          key={selectedProjectId}
+          projectId={selectedProjectId}
+        />
       ) : (
         children || (
           <div className="flex flex-1 flex-col items-center justify-center gap-6 font-sans">

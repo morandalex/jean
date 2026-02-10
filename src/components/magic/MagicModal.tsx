@@ -21,10 +21,20 @@ import {
 import { useUIStore } from '@/store/ui-store'
 import { useProjectsStore } from '@/store/projects-store'
 import { useChatStore } from '@/store/chat-store'
-import { useWorktree } from '@/services/projects'
-import { isNativeApp } from '@/lib/environment'
+import { useWorktree, useProjects } from '@/services/projects'
+import { usePreferences } from '@/services/preferences'
+import { invoke } from '@/lib/transport'
+import { openExternal } from '@/lib/platform'
 import { notify } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
+import { toast } from 'sonner'
+import {
+  gitPull,
+  gitPush,
+  triggerImmediateGitPoll,
+  fetchWorktreesStatus,
+} from '@/services/git-status'
+import type { CreateCommitResponse } from '@/types/projects'
 
 type MagicOption =
   | 'save-context'
@@ -39,6 +49,14 @@ type MagicOption =
   | 'resolve-conflicts'
   | 'investigate'
   | 'checkout-pr'
+
+/** Options that work on canvas without an open session (git-only operations) */
+const CANVAS_ALLOWED_OPTIONS = new Set<MagicOption>([
+  'commit',
+  'commit-and-push',
+  'pull',
+  'push',
+])
 
 interface MagicOptionItem {
   id: MagicOption
@@ -160,6 +178,15 @@ export function MagicModal() {
 
   const hasOpenPr = Boolean(worktree?.pr_url)
 
+  // Detect if we're on a canvas view (without a session modal open)
+  const isViewingCanvasTab = useChatStore(state => {
+    const wtId =
+      selectedWorktreeIdFromProjects ?? state.activeWorktreeId
+    return wtId ? (state.viewingCanvasTab[wtId] ?? true) : false
+  })
+  const sessionModalOpen = useUIStore(state => state.sessionChatModalOpen)
+  const isOnCanvas = isViewingCanvasTab && !sessionModalOpen
+
   // Build sections dynamically based on PR state
   const magicSections = useMemo(
     () => buildMagicSections(hasOpenPr),
@@ -183,18 +210,101 @@ export function MagicModal() {
   const handleOpenChange = useCallback(
     (open: boolean) => {
       if (open && !hasInitializedRef.current) {
-        setSelectedOption('save-context')
+        setSelectedOption(isOnCanvas ? 'commit' : 'save-context')
         hasInitializedRef.current = true
       }
       setMagicModalOpen(open)
     },
-    [setMagicModalOpen]
+    [setMagicModalOpen, isOnCanvas]
   )
 
   const selectedProjectId = useProjectsStore(state => state.selectedProjectId)
+  const { data: preferences } = usePreferences()
+  const { data: projects } = useProjects()
+  const project = worktree
+    ? projects?.find(p => p.id === worktree.project_id)
+    : null
+
+  // Direct git execution for when ChatWindow isn't rendered (project canvas)
+  const executeGitDirectly = useCallback(
+    async (option: MagicOption) => {
+      if (!selectedWorktreeId || !worktree?.path) return
+
+      const { setWorktreeLoading, clearWorktreeLoading } =
+        useChatStore.getState()
+
+      switch (option) {
+        case 'commit':
+        case 'commit-and-push': {
+          setWorktreeLoading(selectedWorktreeId, 'commit')
+          const isPush = option === 'commit-and-push'
+          const branch = worktree.branch ?? ''
+          const toastId = toast.loading(
+            isPush ? `Committing and pushing on ${branch}...` : `Creating commit on ${branch}...`
+          )
+          try {
+            const result = await invoke<CreateCommitResponse>(
+              'create_commit_with_ai',
+              {
+                worktreePath: worktree.path,
+                customPrompt: preferences?.magic_prompts?.commit_message,
+                push: isPush,
+                model: preferences?.magic_prompt_models?.commit_message_model,
+              }
+            )
+            triggerImmediateGitPoll()
+            if (worktree.project_id) fetchWorktreesStatus(worktree.project_id)
+            const prefix = isPush ? 'Committed and pushed' : 'Committed'
+            toast.success(`${prefix}: ${result.message.split('\n')[0]}`, {
+              id: toastId,
+            })
+          } catch (error) {
+            toast.error(`Failed: ${error}`, { id: toastId })
+          } finally {
+            clearWorktreeLoading(selectedWorktreeId)
+          }
+          break
+        }
+        case 'pull': {
+          setWorktreeLoading(selectedWorktreeId, 'pull')
+          const toastId = toast.loading(`Pulling changes on ${worktree.branch}...`)
+          try {
+            const baseBranch = project?.default_branch ?? 'main'
+            await gitPull(worktree.path, baseBranch)
+            triggerImmediateGitPoll()
+            if (worktree.project_id) fetchWorktreesStatus(worktree.project_id)
+            toast.success('Changes pulled', { id: toastId })
+          } catch (error) {
+            toast.error(`Pull failed: ${error}`, { id: toastId })
+          } finally {
+            clearWorktreeLoading(selectedWorktreeId)
+          }
+          break
+        }
+        case 'push': {
+          const toastId = toast.loading(`Pushing ${worktree.branch}...`)
+          try {
+            await gitPush(worktree.path, worktree.pr_number)
+            triggerImmediateGitPoll()
+            if (worktree.project_id) fetchWorktreesStatus(worktree.project_id)
+            toast.success('Changes pushed', { id: toastId })
+          } catch (error) {
+            toast.error(`Push failed: ${error}`, { id: toastId })
+          }
+          break
+        }
+      }
+    },
+    [selectedWorktreeId, worktree, preferences, project]
+  )
 
   const executeAction = useCallback(
     async (option: MagicOption) => {
+      // Block disabled options on canvas
+      if (isOnCanvas && !CANVAS_ALLOWED_OPTIONS.has(option)) {
+        return
+      }
+
       // checkout-pr only needs a project selected, not a worktree
       // Handle it directly here since ChatWindow may not be rendered
       if (option === 'checkout-pr') {
@@ -215,32 +325,20 @@ export function MagicModal() {
         return
       }
 
-      // Magic commands only work in full view (ChatWindow), not in canvas views
-      // UNLESS a session modal is open
-      const chatStore = useChatStore.getState()
-      const activeWorktreePath = chatStore.activeWorktreePath
-      const isViewingCanvas = chatStore.isViewingCanvasTab(selectedWorktreeId)
-      const sessionModalOpen = useUIStore.getState().sessionChatModalOpen
-
-      // Block if: no ChatWindow (project dashboard) OR viewing canvas tab within ChatWindow
-      // Exception: allow if session modal is open
-      if (!sessionModalOpen && (!activeWorktreePath || isViewingCanvas)) {
-        notify('Open a session to use magic commands', undefined, {
-          type: 'error',
-        })
+      // If PR already exists, open it in the browser instead of creating a new one
+      if (option === 'open-pr' && worktree?.pr_url) {
+        await openExternal(worktree.pr_url)
         setMagicModalOpen(false)
         return
       }
 
-      // If PR already exists, open it in the browser instead of creating a new one
-      if (option === 'open-pr' && worktree?.pr_url) {
-        if (isNativeApp()) {
-          const { openUrl } = await import('@tauri-apps/plugin-opener')
-          await openUrl(worktree.pr_url)
-        } else {
-          window.open(worktree.pr_url, '_blank')
-        }
+      // For canvas-allowed git ops: if no ChatWindow rendered, execute directly
+      if (
+        CANVAS_ALLOWED_OPTIONS.has(option) &&
+        !useChatStore.getState().activeWorktreePath
+      ) {
         setMagicModalOpen(false)
+        executeGitDirectly(option)
         return
       }
 
@@ -251,7 +349,7 @@ export function MagicModal() {
 
       setMagicModalOpen(false)
     },
-    [selectedWorktreeId, selectedProjectId, setMagicModalOpen, worktree?.pr_url]
+    [selectedWorktreeId, selectedProjectId, setMagicModalOpen, worktree?.pr_url, isOnCanvas, executeGitDirectly]
   )
 
   // Handle keyboard navigation
@@ -308,16 +406,21 @@ export function MagicModal() {
               {section.options.map(option => {
                 const Icon = option.icon
                 const isSelected = selectedOption === option.id
+                const isDisabled =
+                  isOnCanvas && !CANVAS_ALLOWED_OPTIONS.has(option.id)
 
                 return (
                   <button
                     key={option.id}
-                    onClick={() => executeAction(option.id)}
+                    onClick={() => !isDisabled && executeAction(option.id)}
                     onMouseEnter={() => setSelectedOption(option.id)}
                     className={cn(
                       'w-full flex items-center justify-between px-4 py-2 text-sm transition-colors',
-                      'hover:bg-accent focus:outline-none',
-                      isSelected && 'bg-accent'
+                      'focus:outline-none',
+                      isDisabled
+                        ? 'opacity-40 cursor-not-allowed'
+                        : 'hover:bg-accent',
+                      isSelected && !isDisabled && 'bg-accent'
                     )}
                   >
                     <div className="flex items-center gap-3">

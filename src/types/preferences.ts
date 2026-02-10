@@ -27,21 +27,28 @@ export const notificationSoundOptions: {
  * Default prompts for magic commands. These can be customized in Settings.
  * Field names use snake_case to match Rust struct exactly.
  */
+/**
+ * Customizable prompts for AI-powered features.
+ * null = use current app default (auto-updates on new versions).
+ * string = user customization (preserved across updates).
+ */
 export interface MagicPrompts {
   /** Prompt for investigating GitHub issues */
-  investigate_issue: string
+  investigate_issue: string | null
   /** Prompt for investigating GitHub pull requests */
-  investigate_pr: string
+  investigate_pr: string | null
   /** Prompt for generating PR title/body */
-  pr_content: string
+  pr_content: string | null
   /** Prompt for generating commit messages */
-  commit_message: string
+  commit_message: string | null
   /** Prompt for AI code review */
-  code_review: string
+  code_review: string | null
   /** Prompt for context summarization */
-  context_summary: string
+  context_summary: string | null
   /** Prompt for resolving git conflicts (appended to conflict resolution messages) */
-  resolve_conflicts: string
+  resolve_conflicts: string | null
+  /** Prompt for investigating failed GitHub Actions workflow runs */
+  investigate_workflow_run: string | null
 }
 
 /** Default prompt for investigating GitHub issues */
@@ -87,8 +94,16 @@ Investigate the loaded GitHub {prWord} ({prRefs})
 2. Understand what the PR is trying to accomplish and branch info (head → base)
 3. Explore the codebase to understand the context
 4. Analyze if the implementation matches the PR description
-5. Identify action items from reviewer feedback
-6. Propose next steps to get the PR merged
+5. Security review - check the changes for:
+   - Malicious or obfuscated code (eval, encoded strings, hidden network calls, data exfiltration)
+   - Suspicious dependency additions or version changes (typosquatting, hijacked packages)
+   - Hardcoded secrets, tokens, API keys, or credentials
+   - Backdoors, reverse shells, or unauthorized remote access
+   - Unsafe deserialization, command injection, SQL injection, XSS
+   - Weakened auth/permissions (removed checks, broadened access, disabled validation)
+   - Suspicious file system or environment variable access
+6. Identify action items from reviewer feedback
+7. Propose next steps to get the PR merged
 
 </instructions>
 
@@ -97,6 +112,7 @@ Investigate the loaded GitHub {prWord} ({prRefs})
 
 - Be thorough but focused
 - Pay attention to reviewer feedback and requested changes
+- Flag any security concerns prominently, even minor ones
 - If multiple approaches exist, explain trade-offs
 - Reference specific file paths and line numbers
 
@@ -159,7 +175,14 @@ export const DEFAULT_CODE_REVIEW_PROMPT = `<task>Review the following code chang
 
 <instructions>
 Focus on:
-- Security vulnerabilities
+- Security & supply-chain risks:
+  - Malicious or obfuscated code (eval, encoded strings, hidden network calls, data exfiltration)
+  - Suspicious dependency additions or version changes (typosquatting, hijacked packages)
+  - Hardcoded secrets, tokens, API keys, or credentials
+  - Backdoors, reverse shells, or unauthorized remote access
+  - Unsafe deserialization, command injection, SQL injection, XSS
+  - Weakened auth/permissions (removed checks, broadened access, disabled validation)
+  - Suspicious file system or environment variable access
 - Performance issues
 - Code quality and maintainability (use /check skill if available to run linters/tests)
 - Potential bugs
@@ -202,15 +225,54 @@ export const DEFAULT_RESOLVE_CONFLICTS_PROMPT = `Please help me resolve these co
 
 After resolving each file's conflicts, stage it with \`git add\`. Then run the appropriate continue command (\`git rebase --continue\`, \`git merge --continue\`, or \`git cherry-pick --continue\`). If more conflicts appear, resolve those too. Keep going until the operation is fully complete and the branch is ready to push.`
 
-/** Default values for all magic prompts */
+/** Default prompt for investigating failed workflow runs */
+export const DEFAULT_INVESTIGATE_WORKFLOW_RUN_PROMPT = `<task>
+
+Investigate the failed GitHub Actions workflow run for "{workflowName}" on branch \`{branch}\`
+
+</task>
+
+
+<context>
+
+- Workflow: {workflowName}
+- Commit/PR: {displayTitle}
+- Branch: {branch}
+- Run URL: {runUrl}
+
+</context>
+
+
+<instructions>
+
+1. Use the GitHub CLI to fetch the workflow run logs: \`gh run view {runId} --log-failed\`
+2. Read the error output carefully to identify the failure cause
+3. Explore the relevant code in the codebase to understand the context
+4. Determine if this is a code issue, configuration issue, or flaky test
+5. Propose a fix with specific files and changes needed
+
+</instructions>
+
+
+<guidelines>
+
+- Be thorough but focused on the failure
+- If the error is in CI config (.github/workflows), explain the fix
+- If the error is in code, reference specific file paths and line numbers
+- If it's a flaky test, suggest how to make it more reliable
+
+</guidelines>`
+
+/** Default values for all magic prompts (null = use current app default) */
 export const DEFAULT_MAGIC_PROMPTS: MagicPrompts = {
-  investigate_issue: DEFAULT_INVESTIGATE_ISSUE_PROMPT,
-  investigate_pr: DEFAULT_INVESTIGATE_PR_PROMPT,
-  pr_content: DEFAULT_PR_CONTENT_PROMPT,
-  commit_message: DEFAULT_COMMIT_MESSAGE_PROMPT,
-  code_review: DEFAULT_CODE_REVIEW_PROMPT,
-  context_summary: DEFAULT_CONTEXT_SUMMARY_PROMPT,
-  resolve_conflicts: DEFAULT_RESOLVE_CONFLICTS_PROMPT,
+  investigate_issue: null,
+  investigate_pr: null,
+  pr_content: null,
+  commit_message: null,
+  code_review: null,
+  context_summary: null,
+  resolve_conflicts: null,
+  investigate_workflow_run: null,
 }
 
 /**
@@ -284,6 +346,8 @@ export interface AppPreferences {
   debug_mode_enabled: boolean // Show debug panel in chat sessions
   default_enabled_mcp_servers: string[] // MCP server names enabled by default (empty = none)
   has_seen_feature_tour: boolean // Whether user has seen the feature tour onboarding
+  chrome_enabled: boolean // Enable browser automation via Chrome extension
+  zoom_level: number // Zoom level percentage (50-200, default 100)
   custom_api_enabled: boolean // Enable custom API configuration (for OpenRouter, etc.)
   anthropic_base_url: string | null // Custom API base URL (e.g. https://openrouter.ai/api)
   anthropic_auth_token: string | null // Custom auth token (sent as Authorization: Bearer)
@@ -305,7 +369,7 @@ export const fileEditModeOptions: { value: FileEditMode; label: string }[] = [
 export type ClaudeModel = 'opus' | 'opus-4.5' | 'sonnet' | 'haiku'
 
 export const modelOptions: { value: ClaudeModel; label: string }[] = [
-  { value: 'opus', label: 'Claude Opus' },
+  { value: 'opus', label: 'Claude Opus 4.6' },
   { value: 'opus-4.5', label: 'Claude Opus 4.5' },
   { value: 'sonnet', label: 'Claude Sonnet' },
   { value: 'haiku', label: 'Claude Haiku' },
@@ -362,6 +426,41 @@ export const editorOptions: { value: EditorApp; label: string }[] = [
 export type FontSize = number
 
 export const FONT_SIZE_DEFAULT = 16
+export const ZOOM_LEVEL_DEFAULT = 100
+
+export const uiFontScaleTicks = [
+  { value: 12, label: '12px' },
+  { value: 14, label: '14px' },
+  { value: 15, label: '15px' },
+  { value: 16, label: '16px' },
+  { value: 18, label: '18px' },
+  { value: 20, label: '20px' },
+  { value: 24, label: '24px' },
+]
+
+export const chatFontScaleTicks = [
+  { value: 12, label: '12px' },
+  { value: 14, label: '14px' },
+  { value: 15, label: '15px' },
+  { value: 16, label: '16px' },
+  { value: 18, label: '18px' },
+  { value: 20, label: '20px' },
+  { value: 24, label: '24px' },
+]
+
+export const zoomLevelTicks = [
+  { value: 50, label: '50' },
+  { value: 67, label: '67' },
+  { value: 75, label: '75' },
+  { value: 80, label: '80' },
+  { value: 90, label: '90' },
+  { value: 100, label: '100' },
+  { value: 110, label: '110' },
+  { value: 125, label: '125' },
+  { value: 150, label: '150' },
+  { value: 175, label: '175' },
+  { value: 200, label: '200' },
+]
 
 export type UIFont = 'inter' | 'geist' | 'roboto' | 'lato' | 'system'
 export type ChatFont =
@@ -527,6 +626,8 @@ export const defaultPreferences: AppPreferences = {
   debug_mode_enabled: false, // Default: disabled
   default_enabled_mcp_servers: [], // Default: no MCP servers enabled
   has_seen_feature_tour: false, // Default: not seen
+  chrome_enabled: true, // Default: enabled
+  zoom_level: ZOOM_LEVEL_DEFAULT,
   custom_api_enabled: false, // Default: disabled
   anthropic_base_url: null, // Default: no custom base URL
   anthropic_auth_token: null, // Default: no custom auth token

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { invoke } from '@/lib/transport'
 import { toast } from 'sonner'
 import { logger } from '@/lib/logger'
+import { generateId } from '@/lib/uuid'
 import type {
   AllSessionsResponse,
   ArchivedSessionEntry,
@@ -1124,6 +1125,7 @@ export function useSendMessage() {
       aiLanguage,
       allowedTools,
       mcpConfig,
+      chromeEnabled,
     }: {
       sessionId: string
       worktreeId: string
@@ -1138,6 +1140,7 @@ export function useSendMessage() {
       aiLanguage?: string
       allowedTools?: string[]
       mcpConfig?: string
+      chromeEnabled?: boolean
     }): Promise<ChatMessage> => {
       if (!isTauri()) {
         throw new Error('Not in Tauri context')
@@ -1155,6 +1158,7 @@ export function useSendMessage() {
         aiLanguage,
         allowedTools,
         mcpConfig: mcpConfig ? '(set)' : undefined,
+        chromeEnabled,
       })
       const response = await invoke<ChatMessage>('send_chat_message', {
         sessionId,
@@ -1170,6 +1174,7 @@ export function useSendMessage() {
         aiLanguage,
         allowedTools,
         mcpConfig,
+        chromeEnabled,
       })
       logger.info('Chat message sent', { responseId: response.id })
       return response
@@ -1212,7 +1217,7 @@ export function useSendMessage() {
             messages: [
               ...old.messages,
               {
-                id: crypto.randomUUID(),
+                id: generateId(),
                 session_id: sessionId,
                 role: 'user' as const,
                 content: message,

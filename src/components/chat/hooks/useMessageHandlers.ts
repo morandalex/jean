@@ -123,6 +123,8 @@ export function useMessageHandlers({
   inputRef,
   pendingPlanMessage,
 }: UseMessageHandlersParams): MessageHandlers {
+  'use no memo'
+
   // Handle answer submission for AskUserQuestion
   // PERFORMANCE: Uses refs for session/worktree IDs to keep callback stable across session switches
   const handleQuestionAnswer = useCallback(
@@ -207,6 +209,7 @@ export function useMessageHandlers({
       selectedThinkingLevelRef,
       selectedEffortLevelRef,
       useAdaptiveThinkingRef,
+      getMcpConfig,
       sendMessage,
       scrollToBottom,
       inputRef,
@@ -299,6 +302,11 @@ export function useMessageHandlers({
         }
       )
 
+      // Invalidate sessions list so canvas cards update
+      queryClient.invalidateQueries({
+        queryKey: chatQueryKeys.sessions(worktreeId),
+      })
+
       // Explicitly set to build mode (not toggle, to avoid switching back to plan if already in build)
       const {
         setExecutionMode: setMode,
@@ -368,6 +376,7 @@ export function useMessageHandlers({
       selectedThinkingLevelRef,
       selectedEffortLevelRef,
       useAdaptiveThinkingRef,
+      getMcpConfig,
       sendMessage,
       queryClient,
       inputRef,
@@ -403,6 +412,11 @@ export function useMessageHandlers({
           }
         }
       )
+
+      // Invalidate sessions list so canvas cards update
+      queryClient.invalidateQueries({
+        queryKey: chatQueryKeys.sessions(worktreeId),
+      })
 
       // Set to yolo mode for auto-approval of all future tools
       const {
@@ -471,6 +485,7 @@ export function useMessageHandlers({
       selectedThinkingLevelRef,
       selectedEffortLevelRef,
       useAdaptiveThinkingRef,
+      getMcpConfig,
       sendMessage,
       queryClient,
       inputRef,
@@ -555,6 +570,7 @@ export function useMessageHandlers({
     selectedThinkingLevelRef,
     selectedEffortLevelRef,
     useAdaptiveThinkingRef,
+    getMcpConfig,
     sendMessage,
     inputRef,
   ])
@@ -628,6 +644,7 @@ export function useMessageHandlers({
     selectedThinkingLevelRef,
     selectedEffortLevelRef,
     useAdaptiveThinkingRef,
+    getMcpConfig,
     sendMessage,
     inputRef,
   ])
@@ -747,6 +764,7 @@ export function useMessageHandlers({
       selectedThinkingLevelRef,
       selectedEffortLevelRef,
       useAdaptiveThinkingRef,
+      getMcpConfig,
       sendMessage,
       inputRef,
     ]
@@ -864,6 +882,7 @@ export function useMessageHandlers({
       selectedThinkingLevelRef,
       selectedEffortLevelRef,
       useAdaptiveThinkingRef,
+      getMcpConfig,
       sendMessage,
       inputRef,
     ]
@@ -981,6 +1000,7 @@ Please apply this fix to the file.`
       selectedThinkingLevelRef,
       selectedEffortLevelRef,
       useAdaptiveThinkingRef,
+      getMcpConfig,
       sendMessage,
       queryClient,
       inputRef,
@@ -1090,6 +1110,7 @@ Please apply all these fixes to the respective files.`
       selectedThinkingLevelRef,
       selectedEffortLevelRef,
       useAdaptiveThinkingRef,
+      getMcpConfig,
       sendMessage,
       queryClient,
       inputRef,

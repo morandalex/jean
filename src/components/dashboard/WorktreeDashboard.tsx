@@ -2,19 +2,33 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { useQueries } from '@tanstack/react-query'
 import { invoke } from '@/lib/transport'
-import { Search, GitBranch, MoreHorizontal, Settings, Plus, Loader2 } from 'lucide-react'
+import {
+  Search,
+  GitBranch,
+  MoreHorizontal,
+  Settings,
+  Plus,
+  Loader2,
+} from 'lucide-react'
 import { WorktreeDropdownMenu } from '@/components/projects/WorktreeDropdownMenu'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { GitStatusBadges } from '@/components/ui/git-status-badges'
-import { useWorktrees, useProjects, useCreateWorktree, useCreateBaseSession, isTauri } from '@/services/projects'
+import {
+  useWorktrees,
+  useProjects,
+  useCreateWorktree,
+  useCreateBaseSession,
+  isTauri,
+} from '@/services/projects'
 import { chatQueryKeys, useCreateSession } from '@/services/chat'
 import { useGitStatus } from '@/services/git-status'
 import { useChatStore } from '@/store/chat-store'
@@ -22,6 +36,9 @@ import { useProjectsStore } from '@/store/projects-store'
 import { useUIStore } from '@/store/ui-store'
 import { isBaseSession, type Worktree } from '@/types/projects'
 import type { Session, WorktreeSessions } from '@/types/chat'
+import { NewIssuesBadge } from '@/components/shared/NewIssuesBadge'
+import { OpenPRsBadge } from '@/components/shared/OpenPRsBadge'
+import { FailedRunsBadge } from '@/components/shared/FailedRunsBadge'
 import { PlanDialog } from '@/components/chat/PlanDialog'
 import { RecapDialog } from '@/components/chat/RecapDialog'
 import { SessionChatModal } from '@/components/chat/SessionChatModal'
@@ -94,8 +111,12 @@ function WorktreeSectionHeader({
     ? (gitStatus?.uncommitted_added ?? worktree.cached_uncommitted_added ?? 0)
     : (gitStatus?.branch_diff_added ?? worktree.cached_branch_diff_added ?? 0)
   const diffRemoved = isBase
-    ? (gitStatus?.uncommitted_removed ?? worktree.cached_uncommitted_removed ?? 0)
-    : (gitStatus?.branch_diff_removed ?? worktree.cached_branch_diff_removed ?? 0)
+    ? (gitStatus?.uncommitted_removed ??
+      worktree.cached_uncommitted_removed ??
+      0)
+    : (gitStatus?.branch_diff_removed ??
+      worktree.cached_branch_diff_removed ??
+      0)
 
   const handlePull = useCallback(
     async (e: React.MouseEvent) => {
@@ -145,24 +166,19 @@ function WorktreeSectionHeader({
   return (
     <>
       <div className="mb-3 flex items-center gap-2">
-        <GitBranch className="h-4 w-4 text-muted-foreground" />
         <span className="font-medium">
           {isBase ? 'Base Session' : worktree.name}
         </span>
-        {worktree.name !== worktree.branch && (
-          <span className="text-sm text-muted-foreground">
-            ({worktree.branch})
-          </span>
-        )}
-        {isBase && (
-          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-            base
-          </span>
-        )}
-        <WorktreeDropdownMenu
-          worktree={worktree}
-          projectId={projectId}
-        />
+        {(() => {
+          const displayBranch = gitStatus?.current_branch ?? worktree.branch
+          const displayName = isBase ? 'Base Session' : worktree.name
+          return displayBranch !== displayName ? (
+            <span className="inline-flex items-center gap-0.5 text-xs text-muted-foreground">
+              <GitBranch className="h-3 w-3" />
+              <span className="max-w-[150px] truncate">{displayBranch}</span>
+            </span>
+          ) : null
+        })()}
         <GitStatusBadges
           behindCount={behindCount}
           unpushedCount={unpushedCount}
@@ -172,6 +188,7 @@ function WorktreeSectionHeader({
           onPush={handlePush}
           onDiffClick={handleDiffClick}
         />
+        <WorktreeDropdownMenu worktree={worktree} projectId={projectId} />
       </div>
       <GitDiffModal
         diffRequest={diffRequest}
@@ -323,7 +340,13 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
     }
 
     return result
-  }, [readyWorktrees, pendingWorktrees, sessionsByWorktreeId, storeState, searchQuery])
+  }, [
+    readyWorktrees,
+    pendingWorktrees,
+    sessionsByWorktreeId,
+    storeState,
+    searchQuery,
+  ])
 
   // Build flat array of all cards for keyboard navigation
   const flatCards: FlatCard[] = useMemo(() => {
@@ -406,7 +429,6 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
         fc.worktreeId === selectedSession.worktreeId &&
         fc.card?.session.id === selectedSession.sessionId
     )
-    console.log('[WorktreeDashboard] sync selectedIndex - cardIndex:', cardIndex, 'for session:', selectedSession.sessionId)
     if (cardIndex !== -1 && cardIndex !== selectedIndex) {
       setSelectedIndex(cardIndex)
     }
@@ -445,15 +467,47 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
     }
   }, [sessionsByWorktreeId, readyWorktrees, flatCards])
 
-  // Auto-select first session when dashboard opens (visual selection only, no modal)
+  // Auto-select session when dashboard opens (visual selection only, no modal)
+  // Prefers the persisted active session per worktree, falls back to first card
   useEffect(() => {
     if (selectedIndex !== null || selectedSession) return
-    const firstCardIndex = flatCards.findIndex(fc => fc.card !== null && !fc.isPending)
-    if (firstCardIndex === -1) return
-    const firstCard = flatCards[firstCardIndex]
-    setSelectedIndex(firstCardIndex)
-    if (firstCard?.card) {
-      useChatStore.getState().setCanvasSelectedSession(firstCard.worktreeId, firstCard.card.session.id)
+    if (flatCards.length === 0) return
+
+    // Try to find a card matching a persisted active session
+    const { activeSessionIds } = useChatStore.getState()
+    let targetIndex = -1
+    for (const fc of flatCards) {
+      if (!fc.card || fc.isPending) continue
+      const activeId = activeSessionIds[fc.worktreeId]
+      if (activeId && fc.card.session.id === activeId) {
+        targetIndex = fc.globalIndex
+        break
+      }
+    }
+
+    // Fall back to first non-pending card
+    if (targetIndex === -1) {
+      const firstCardIndex = flatCards.findIndex(
+        fc => fc.card !== null && !fc.isPending
+      )
+      if (firstCardIndex === -1) return
+      targetIndex = firstCardIndex
+    }
+
+    const targetCard = flatCards[targetIndex]
+    setSelectedIndex(targetIndex)
+    if (targetCard?.card) {
+      useChatStore
+        .getState()
+        .setCanvasSelectedSession(
+          targetCard.worktreeId,
+          targetCard.card.session.id
+        )
+      // Sync projects store so commands (CMD+O, open terminal, etc.) work immediately
+      useProjectsStore.getState().selectWorktree(targetCard.worktreeId)
+      useChatStore
+        .getState()
+        .registerWorktreePath(targetCard.worktreeId, targetCard.worktreePath)
     }
   }, [flatCards, selectedIndex, selectedSession])
 
@@ -501,7 +555,9 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
         // Sync projects store so CMD+O uses the correct worktree
         useProjectsStore.getState().selectWorktree(item.worktreeId)
         // Register worktree path so OpenInModal can find it
-        useChatStore.getState().registerWorktreePath(item.worktreeId, item.worktreePath)
+        useChatStore
+          .getState()
+          .registerWorktreePath(item.worktreeId, item.worktreePath)
       }
     },
     [flatCards]
@@ -518,6 +574,9 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
     planDialogCard,
     closePlanDialog,
     recapDialogDigest,
+    isRecapDialogOpen,
+    isGeneratingRecap,
+    regenerateRecap,
     closeRecapDialog,
     handlePlanView,
     handleRecapView,
@@ -533,7 +592,11 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
   })
 
   // Keyboard navigation - disable when any modal/dialog is open
-  const isModalOpen = !!selectedSession || !!planDialogPath || !!planDialogContent || !!recapDialogDigest
+  const isModalOpen =
+    !!selectedSession ||
+    !!planDialogPath ||
+    !!planDialogContent ||
+    isRecapDialogOpen
   const { cardRefs } = useCanvasKeyboardNav({
     cards: flatCards,
     selectedIndex,
@@ -747,6 +810,7 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
             const newGlobalIndex = flatCards.findIndex(
               fc =>
                 fc.worktreeId === nextCard.worktreeId &&
+                // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
                 fc.card?.session.id === nextCard.card!.session.id
             )
             const closingGlobalIndex = flatCards.findIndex(
@@ -782,6 +846,7 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
         const sameWorktreeSessions = flatCards.filter(
           fc =>
             fc.worktreeId === closingWorktreeId &&
+            // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
             fc.card?.session.id !== item.card!.session.id
         )
 
@@ -809,6 +874,7 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
             fc => fc.worktreeId === closingWorktreeId && fc.card
           )
           const indexInWorktree = worktreeSessions.findIndex(
+            // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
             fc => fc.card?.session.id === item.card!.session.id
           )
           const nextInWorktree =
@@ -822,6 +888,7 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
           const newGlobalIndex = flatCards.findIndex(
             fc =>
               fc.worktreeId === nextInWorktree.worktreeId &&
+              // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
               fc.card?.session.id === nextInWorktree.card!.session.id
           )
           setSelectedIndex(
@@ -871,7 +938,10 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
         { worktreeId: item.worktreeId, worktreePath: item.worktreePath },
         {
           onSuccess: session => {
-            console.log('[WorktreeDashboard] onSuccess - session.id:', session.id)
+            console.log(
+              '[WorktreeDashboard] onSuccess - session.id:',
+              session.id
+            )
             setSelectedSession({
               sessionId: session.id,
               worktreeId: item.worktreeId,
@@ -942,136 +1012,150 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
       <div className="flex-1 flex flex-col overflow-auto">
         {/* Header with Search - sticky over content */}
         <div className="sticky top-0 z-10 flex items-center justify-between gap-4 bg-background/60 backdrop-blur-md px-4 py-3 border-b border-border/30">
-        <div className="flex items-center gap-1 shrink-0">
-          <h2 className="text-lg font-semibold">{project.name}</h2>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 text-muted-foreground"
-              >
-                <MoreHorizontal className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem
-                onSelect={() =>
-                  useProjectsStore.getState().openProjectSettings(projectId)
-                }
-              >
-                <Settings className="h-4 w-4" />
-                Project Settings
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-        <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            ref={searchInputRef}
-            placeholder="Search worktrees and sessions..."
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            className="pl-9 bg-transparent border-border/30"
-          />
-        </div>
-      </div>
-
-      {/* Canvas View */}
-      <div className="flex-1 pb-16 pt-6 px-4">
-        {worktreeSections.length === 0 ? (
-          searchQuery ? (
-            <div className="flex h-full items-center justify-center text-muted-foreground">
-              No worktrees or sessions match your search
-            </div>
-          ) : (
-            <EmptyDashboard
-              hasBaseSession={hasBaseSession}
-              onCreateWorktree={handleEmptyCreateWorktree}
-              onBaseSession={handleEmptyBaseSession}
-              isCreating={createWorktree.isPending || createBaseSession.isPending}
-            />
-          )
-        ) : (
-          <div className="space-y-6">
-            {worktreeSections.map(section => {
-              return (
-                <div key={section.worktree.id}>
-                  {/* Worktree header */}
-                  <WorktreeSectionHeader
-                    worktree={section.worktree}
-                    projectId={projectId}
-                    defaultBranch={project.default_branch}
-                  />
-
-                  {/* Session cards grid */}
-                  <div className="flex flex-row flex-wrap gap-3">
-                    {section.isPending ? (
-                      // Pending worktree: show setup card
-                      (() => {
-                        const currentIndex = cardIndex++
-                        return (
-                          <WorktreeSetupCard
-                            key={section.worktree.id}
-                            ref={el => {
-                              cardRefs.current[currentIndex] = el
-                            }}
-                            worktree={section.worktree}
-                            isSelected={selectedIndex === currentIndex}
-                            onSelect={() => setSelectedIndex(currentIndex)}
-                          />
-                        )
-                      })()
-                    ) : (
-                      // Ready worktree: show session cards
-                      section.cards.map(card => {
-                        const currentIndex = cardIndex++
-                        return (
-                          <SessionCard
-                            key={card.session.id}
-                            ref={el => {
-                              cardRefs.current[currentIndex] = el
-                            }}
-                            card={card}
-                            isSelected={selectedIndex === currentIndex}
-                            onSelect={() => {
-                              setSelectedIndex(currentIndex)
-                              handleSessionClick(
-                                section.worktree.id,
-                                section.worktree.path,
-                                card.session.id
-                              )
-                            }}
-                            onArchive={() =>
-                            handleArchiveSessionForWorktree(
-                              section.worktree.id,
-                              section.worktree.path,
-                              card.session.id
-                            )
-                          }
-                          onDelete={() =>
-                            handleDeleteSessionForWorktree(
-                              section.worktree.id,
-                              section.worktree.path,
-                              card.session.id
-                            )
-                          }
-                            onPlanView={() => handlePlanView(card)}
-                            onRecapView={() => handleRecapView(card)}
-                            onApprove={() => handlePlanApproval(card)}
-                            onYolo={() => handlePlanApprovalYolo(card)}
-                          />
-                        )
-                      })
-                    )}
-                  </div>
-                </div>
-              )
-            })}
+          <div className="flex items-center gap-1 shrink-0">
+            <h2 className="text-lg font-semibold">{project.name}</h2>
+            <NewIssuesBadge projectPath={project.path} projectId={projectId} />
+            <OpenPRsBadge projectPath={project.path} projectId={projectId} />
+            <FailedRunsBadge projectPath={project.path} />
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 text-muted-foreground"
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuItem
+                  onSelect={() =>
+                    window.dispatchEvent(
+                      new CustomEvent('create-new-worktree')
+                    )
+                  }
+                >
+                  <Plus className="h-4 w-4" />
+                  New Worktree
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() =>
+                    useProjectsStore.getState().openProjectSettings(projectId)
+                  }
+                >
+                  <Settings className="h-4 w-4" />
+                  Project Settings
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
-        )}
-      </div>
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              ref={searchInputRef}
+              placeholder="Search worktrees and sessions..."
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              className="pl-9 bg-transparent border-border/30"
+            />
+          </div>
+        </div>
+
+        {/* Canvas View */}
+        <div className="flex-1 pb-16 pt-6 px-4">
+          {worktreeSections.length === 0 ? (
+            searchQuery ? (
+              <div className="flex h-full items-center justify-center text-muted-foreground">
+                No worktrees or sessions match your search
+              </div>
+            ) : (
+              <EmptyDashboard
+                hasBaseSession={hasBaseSession}
+                onCreateWorktree={handleEmptyCreateWorktree}
+                onBaseSession={handleEmptyBaseSession}
+                isCreating={
+                  createWorktree.isPending || createBaseSession.isPending
+                }
+              />
+            )
+          ) : (
+            <div className="space-y-6">
+              {worktreeSections.map(section => {
+                return (
+                  <div key={section.worktree.id}>
+                    {/* Worktree header */}
+                    <WorktreeSectionHeader
+                      worktree={section.worktree}
+                      projectId={projectId}
+                      defaultBranch={project.default_branch}
+                    />
+
+                    {/* Session cards grid */}
+                    <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3">
+                      {section.isPending
+                        ? // Pending worktree: show setup card
+                          (() => {
+                            const currentIndex = cardIndex++
+                            return (
+                              <WorktreeSetupCard
+                                key={section.worktree.id}
+                                ref={el => {
+                                  cardRefs.current[currentIndex] = el
+                                }}
+                                worktree={section.worktree}
+                                isSelected={selectedIndex === currentIndex}
+                                onSelect={() => setSelectedIndex(currentIndex)}
+                              />
+                            )
+                          })()
+                        : // Ready worktree: show session cards
+                          section.cards.map(card => {
+                            const currentIndex = cardIndex++
+                            return (
+                              <SessionCard
+                                key={card.session.id}
+                                ref={el => {
+                                  cardRefs.current[currentIndex] = el
+                                }}
+                                card={card}
+                                isSelected={selectedIndex === currentIndex}
+                                onSelect={() => {
+                                  setSelectedIndex(currentIndex)
+                                  handleSessionClick(
+                                    section.worktree.id,
+                                    section.worktree.path,
+                                    card.session.id
+                                  )
+                                }}
+                                onArchive={() =>
+                                  handleArchiveSessionForWorktree(
+                                    section.worktree.id,
+                                    section.worktree.path,
+                                    card.session.id
+                                  )
+                                }
+                                onDelete={() =>
+                                  handleDeleteSessionForWorktree(
+                                    section.worktree.id,
+                                    section.worktree.path,
+                                    card.session.id
+                                  )
+                                }
+                                onPlanView={() => handlePlanView(card)}
+                                onRecapView={() => handleRecapView(card)}
+                                onApprove={() => handlePlanApproval(card)}
+                                onYolo={() => handlePlanApprovalYolo(card)}
+                              />
+                            )
+                          })}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Plan Dialog */}
@@ -1100,8 +1184,10 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
       {/* Recap Dialog */}
       <RecapDialog
         digest={recapDialogDigest}
-        isOpen={!!recapDialogDigest}
+        isOpen={isRecapDialogOpen}
         onClose={closeRecapDialog}
+        isGenerating={isGeneratingRecap}
+        onRegenerate={regenerateRecap}
       />
 
       {/* Session Chat Modal */}
@@ -1121,9 +1207,18 @@ export function WorktreeDashboard({ projectId }: WorktreeDashboardProps) {
             { shortcut: 'Enter', label: 'open' },
             { shortcut: 'P', label: 'plan' },
             { shortcut: 'R', label: 'recap' },
-            { shortcut: DEFAULT_KEYBINDINGS.new_worktree as string, label: 'new worktree' },
-            { shortcut: DEFAULT_KEYBINDINGS.new_session as string, label: 'new session' },
-            { shortcut: DEFAULT_KEYBINDINGS.close_session_or_worktree as string, label: 'close' },
+            {
+              shortcut: DEFAULT_KEYBINDINGS.new_worktree as string,
+              label: 'new worktree',
+            },
+            {
+              shortcut: DEFAULT_KEYBINDINGS.new_session as string,
+              label: 'new session',
+            },
+            {
+              shortcut: DEFAULT_KEYBINDINGS.close_session_or_worktree as string,
+              label: 'close',
+            },
           ]}
         />
       )}
@@ -1147,6 +1242,31 @@ function EmptyDashboard({
   useEffect(() => {
     if (isCreating) return
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Don't intercept when typing in inputs or when a dialog/modal is open
+      const tag = document.activeElement?.tagName
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        (document.activeElement as HTMLElement)?.isContentEditable
+      )
+        return
+
+      const { projectSettingsDialogOpen } = useProjectsStore.getState()
+      const {
+        newWorktreeModalOpen,
+        commandPaletteOpen,
+        preferencesOpen,
+        magicModalOpen,
+      } = useUIStore.getState()
+      if (
+        projectSettingsDialogOpen ||
+        newWorktreeModalOpen ||
+        commandPaletteOpen ||
+        preferencesOpen ||
+        magicModalOpen
+      )
+        return
+
       const key = e.key.toLowerCase()
       if (key === 'b') {
         e.preventDefault()

@@ -1,4 +1,4 @@
-import { memo, useCallback, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { getModifierSymbol, isMacOS } from '@/lib/platform'
 import { toast } from 'sonner'
 import {
@@ -9,12 +9,11 @@ import {
 } from '@/services/git-status'
 import { useChatStore } from '@/store/chat-store'
 import {
-  ArrowDown,
   ArrowDownToLine,
-  ArrowUp,
   ArrowUpToLine,
   BookmarkPlus,
   Brain,
+  CheckCircle,
   ChevronDown,
   CircleDot,
   ClipboardList,
@@ -26,16 +25,19 @@ import {
   GitMerge,
   GitPullRequest,
   Hammer,
+  Loader2,
   MoreHorizontal,
   Pencil,
   Plug,
   Search,
   Send,
+  ShieldAlert,
   Sparkles,
   Wand2,
+  XCircle,
   Zap,
 } from 'lucide-react'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { openExternal } from '@/lib/platform'
 import { Kbd } from '@/components/ui/kbd'
 import {
   Select,
@@ -68,7 +70,8 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Markdown } from '@/components/ui/markdown'
 import { cn } from '@/lib/utils'
 import type { ClaudeModel } from '@/store/chat-store'
-import type { McpServerInfo } from '@/types/chat'
+import { useMcpHealthCheck } from '@/services/mcp'
+import type { McpServerInfo, McpHealthStatus } from '@/types/chat'
 import type { ThinkingLevel, EffortLevel, ExecutionMode } from '@/types/chat'
 import type {
   PrDisplayStatus,
@@ -89,7 +92,7 @@ import {
 
 /** Model options with display labels */
 const MODEL_OPTIONS: { value: ClaudeModel; label: string }[] = [
-  { value: 'opus', label: 'Opus' },
+  { value: 'opus', label: 'Opus 4.6' },
   { value: 'opus-4.5', label: 'Opus 4.5' },
   { value: 'sonnet', label: 'Sonnet' },
   { value: 'haiku', label: 'Haiku' },
@@ -182,9 +185,6 @@ interface ChatToolbarProps {
   useAdaptiveThinking: boolean // True when model supports effort (Opus on CLI >= 2.1.32)
 
   // Git state
-  hasBranchUpdates: boolean
-  behindCount: number
-  aheadCount: number
   baseBranch: string
   uncommittedAdded: number
   uncommittedRemoved: number
@@ -239,6 +239,49 @@ interface ChatToolbarProps {
   onOpenProjectSettings?: () => void
 }
 
+/** Compact health status dot for the toolbar MCP dropdown */
+/** Hover hint for MCP server health status in the toolbar dropdown */
+function mcpStatusHint(status: McpHealthStatus | undefined): string | undefined {
+  switch (status) {
+    case 'needsAuthentication':
+      return "Needs authentication — run 'claude /mcp' to authenticate"
+    case 'couldNotConnect':
+      return 'Could not connect to server'
+    case 'connected':
+      return 'Connected'
+    default:
+      return undefined
+  }
+}
+
+/** Compact health status dot for the toolbar MCP dropdown */
+function McpStatusDot({ status }: { status: McpHealthStatus | undefined }) {
+  if (!status) return null
+
+  switch (status) {
+    case 'connected':
+      return (
+        <span title="Connected">
+          <CheckCircle className="size-3 text-green-600 dark:text-green-400" />
+        </span>
+      )
+    case 'needsAuthentication':
+      return (
+        <span title="Needs authentication — run 'claude /mcp' to authenticate">
+          <ShieldAlert className="size-3 text-amber-600 dark:text-amber-400" />
+        </span>
+      )
+    case 'couldNotConnect':
+      return (
+        <span title="Could not connect to server">
+          <XCircle className="size-3 text-red-600 dark:text-red-400" />
+        </span>
+      )
+    default:
+      return null
+  }
+}
+
 /**
  * Memoized toolbar component to prevent re-renders when parent state changes.
  * This component only re-renders when its props change.
@@ -254,9 +297,6 @@ export const ChatToolbar = memo(function ChatToolbar({
   selectedEffortLevel,
   thinkingOverrideActive,
   useAdaptiveThinking,
-  hasBranchUpdates,
-  behindCount,
-  aheadCount,
   baseBranch,
   uncommittedAdded,
   uncommittedRemoved,
@@ -298,6 +338,29 @@ export const ChatToolbar = memo(function ChatToolbar({
   onToggleMcpServer,
   onOpenProjectSettings,
 }: ChatToolbarProps) {
+  // MCP health check — triggered when dropdown opens, shared cache with settings pane
+  const {
+    data: healthResult,
+    isFetching: isHealthChecking,
+    refetch: checkHealth,
+  } = useMcpHealthCheck()
+
+  const [mcpDropdownOpen, setMcpDropdownOpen] = useState(false)
+
+  useEffect(() => {
+    if (mcpDropdownOpen) {
+      checkHealth()
+    }
+  }, [mcpDropdownOpen, checkHealth])
+
+  // Count only enabled servers that actually exist and aren't disabled
+  const activeMcpCount = useMemo(() => {
+    const availableNames = new Set(
+      availableMcpServers.filter(s => !s.disabled).map(s => s.name)
+    )
+    return enabledMcpServers.filter(name => availableNames.has(name)).length
+  }, [availableMcpServers, enabledMcpServers])
+
   // Memoize callbacks to prevent Select re-renders
   const handleModelChange = useCallback(
     (value: string) => {
@@ -319,12 +382,6 @@ export const ChatToolbar = memo(function ChatToolbar({
     },
     [onEffortLevelChange]
   )
-
-  const loadingOperation = useChatStore(state =>
-    worktreeId ? (state.worktreeLoadingOperations[worktreeId] ?? null) : null
-  )
-  const isPulling = loadingOperation === 'pull'
-  const isPushing = loadingOperation === 'push'
 
   const handlePullClick = useCallback(async () => {
     if (!activeWorktreePath || !worktreeId) return
@@ -741,7 +798,9 @@ export const ChatToolbar = memo(function ChatToolbar({
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent>
                   <DropdownMenuRadioGroup
-                    value={thinkingOverrideActive ? 'off' : selectedThinkingLevel}
+                    value={
+                      thinkingOverrideActive ? 'off' : selectedThinkingLevel
+                    }
                     onValueChange={handleThinkingLevelChange}
                   >
                     {THINKING_LEVEL_OPTIONS.map(option => (
@@ -863,7 +922,7 @@ export const ChatToolbar = memo(function ChatToolbar({
                           className="ml-auto shrink-0 rounded p-0.5 hover:bg-accent"
                           onClick={e => {
                             e.stopPropagation()
-                            openUrl(
+                            openExternal(
                               `https://github.com/${ctx.repoOwner}/${ctx.repoName}/issues/${ctx.number}`
                             )
                           }}
@@ -897,7 +956,7 @@ export const ChatToolbar = memo(function ChatToolbar({
                           className="ml-auto shrink-0 rounded p-0.5 hover:bg-accent"
                           onClick={e => {
                             e.stopPropagation()
-                            openUrl(
+                            openExternal(
                               `https://github.com/${ctx.repoOwner}/${ctx.repoName}/pull/${ctx.number}`
                             )
                           }}
@@ -937,76 +996,6 @@ export const ChatToolbar = memo(function ChatToolbar({
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-          </>
-        )}
-
-        {/* Pull button - shown when behind base branch (desktop only) */}
-        {hasBranchUpdates && (
-          <>
-            <div className="hidden @md:block h-4 w-px bg-border/50" />
-            <button
-              type="button"
-              className="hidden @md:flex h-8 items-center gap-1.5 px-3 text-sm text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-              onClick={handlePullClick}
-              disabled={isPulling}
-              title={`${behindCount} commit${behindCount === 1 ? '' : 's'} behind ${baseBranch}`}
-            >
-              <ArrowDown className="h-3.5 w-3.5" />
-              <span>Pull {behindCount}</span>
-            </button>
-          </>
-        )}
-
-        {/* Push button - shown when ahead of remote (desktop only) */}
-        {aheadCount > 0 && (
-          <>
-            <div className="hidden @md:block h-4 w-px bg-border/50" />
-            <button
-              type="button"
-              className="hidden @md:flex h-8 items-center gap-1.5 px-3 text-sm text-orange-500 transition-colors hover:bg-muted/80 hover:text-orange-400 disabled:pointer-events-none disabled:opacity-50"
-              onClick={handlePushClick}
-              disabled={isPushing}
-              title={`${aheadCount} unpushed commit${aheadCount === 1 ? '' : 's'}`}
-            >
-              <ArrowUp className="h-3.5 w-3.5" />
-              <span>Push {aheadCount}</span>
-            </button>
-          </>
-        )}
-
-        {/* Uncommitted diff stats - desktop only */}
-        {(uncommittedAdded > 0 || uncommittedRemoved > 0) && (
-          <>
-            <div className="hidden @md:block h-4 w-px bg-border/50" />
-            <button
-              type="button"
-              className="hidden @md:flex h-8 items-center gap-1.5 px-3 text-sm text-muted-foreground hover:bg-muted/80 transition-colors cursor-pointer"
-              title="Click to view uncommitted changes"
-              onClick={handleUncommittedDiffClick}
-            >
-              <Pencil className="h-3 w-3" />
-              <span className="text-green-500">+{uncommittedAdded}</span>
-              <span>/</span>
-              <span className="text-red-500">-{uncommittedRemoved}</span>
-            </button>
-          </>
-        )}
-
-        {/* Branch diff stats - desktop only */}
-        {(branchDiffAdded > 0 || branchDiffRemoved > 0) && (
-          <>
-            <div className="hidden @md:block h-4 w-px bg-border/50" />
-            <button
-              type="button"
-              className="hidden @md:flex h-8 items-center gap-1.5 px-3 text-sm text-muted-foreground hover:bg-muted/80 transition-colors cursor-pointer"
-              title={`Click to view diff vs ${baseBranch}`}
-              onClick={handleBranchDiffClick}
-            >
-              <GitBranch className="h-3 w-3" />
-              <span className="text-green-500">+{branchDiffAdded}</span>
-              <span>/</span>
-              <span className="text-red-500">-{branchDiffRemoved}</span>
-            </button>
           </>
         )}
 
@@ -1059,61 +1048,82 @@ export const ChatToolbar = memo(function ChatToolbar({
         )}
 
         {/* MCP servers button - desktop only */}
-        {availableMcpServers.length > 0 && (
-          <>
-            <div className="hidden @md:block h-4 w-px bg-border/50" />
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  disabled={hasPendingQuestions}
-                  className={cn(
-                    'hidden @md:flex h-8 items-center gap-1.5 px-3 text-sm text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground disabled:pointer-events-none disabled:opacity-50',
-                    enabledMcpServers.length > 0 &&
-                      'border border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-500/10 dark:text-emerald-400'
-                  )}
-                  title={
-                    enabledMcpServers.length > 0
-                      ? `${enabledMcpServers.length} MCP server(s) enabled`
-                      : 'No MCP servers enabled'
-                  }
-                >
-                  <Plug className="h-3.5 w-3.5" />
-                  {enabledMcpServers.length > 0 && (
-                    <span>{enabledMcpServers.length}</span>
-                  )}
-                  <ChevronDown className="h-3 w-3 opacity-50" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                {availableMcpServers.map(server => (
+        <div className="hidden @md:block h-4 w-px bg-border/50" />
+        <DropdownMenu open={mcpDropdownOpen} onOpenChange={setMcpDropdownOpen}>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              disabled={hasPendingQuestions}
+              className={cn(
+                'hidden @md:flex h-8 items-center gap-1.5 px-3 text-sm text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground disabled:pointer-events-none disabled:opacity-50',
+                activeMcpCount > 0 &&
+                  'border border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-500/10 dark:text-emerald-400'
+              )}
+              title={
+                activeMcpCount > 0
+                  ? `${activeMcpCount} MCP server(s) enabled`
+                  : 'No MCP servers enabled'
+              }
+            >
+              <Plug className="h-3.5 w-3.5" />
+              {activeMcpCount > 0 && (
+                <span>{activeMcpCount}</span>
+              )}
+              <ChevronDown className="h-3 w-3 opacity-50" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuLabel className="flex items-center gap-2">
+              MCP Servers
+              {isHealthChecking && (
+                <Loader2 className="size-3 animate-spin text-muted-foreground" />
+              )}
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            {availableMcpServers.length > 0 ? (
+              availableMcpServers.map(server => {
+                const status = healthResult?.statuses[server.name]
+                return (
                   <DropdownMenuCheckboxItem
                     key={server.name}
-                    checked={enabledMcpServers.includes(server.name)}
+                    checked={
+                      !server.disabled &&
+                      enabledMcpServers.includes(server.name)
+                    }
                     onCheckedChange={() => onToggleMcpServer(server.name)}
+                    disabled={server.disabled}
+                    className={server.disabled ? 'opacity-50' : undefined}
+                    title={mcpStatusHint(status)}
                   >
-                    {server.name}
+                    <span className="flex items-center gap-1.5">
+                      <McpStatusDot status={status} />
+                      {server.name}
+                    </span>
                     <span className="ml-auto pl-4 text-xs text-muted-foreground">
-                      {server.scope}
+                      {server.disabled ? 'disabled' : server.scope}
                     </span>
                   </DropdownMenuCheckboxItem>
-                ))}
-                {onOpenProjectSettings && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem onSelect={onOpenProjectSettings}>
-                      <span className="text-xs text-muted-foreground">
-                        Set defaults in project settings
-                      </span>
-                    </DropdownMenuItem>
-                  </>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </>
-        )}
+                )
+              })
+            ) : (
+              <DropdownMenuItem disabled>
+                <span className="text-xs text-muted-foreground">
+                  No MCP servers configured
+                </span>
+              </DropdownMenuItem>
+            )}
+            {onOpenProjectSettings && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={onOpenProjectSettings}>
+                  <span className="text-xs text-muted-foreground">
+                    Set defaults in project settings
+                  </span>
+                </DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
 
         {/* Divider - desktop only */}
         <div className="hidden @md:block h-4 w-px bg-border/50" />
@@ -1175,7 +1185,10 @@ export const ChatToolbar = memo(function ChatToolbar({
                 onValueChange={handleEffortLevelChange}
               >
                 {EFFORT_LEVEL_OPTIONS.map(option => (
-                  <DropdownMenuRadioItem key={option.value} value={option.value}>
+                  <DropdownMenuRadioItem
+                    key={option.value}
+                    value={option.value}
+                  >
                     <Brain className="mr-2 h-4 w-4" />
                     {option.label}
                     <span className="ml-auto pl-4 text-xs text-muted-foreground">
@@ -1221,7 +1234,10 @@ export const ChatToolbar = memo(function ChatToolbar({
                 onValueChange={handleThinkingLevelChange}
               >
                 {THINKING_LEVEL_OPTIONS.map(option => (
-                  <DropdownMenuRadioItem key={option.value} value={option.value}>
+                  <DropdownMenuRadioItem
+                    key={option.value}
+                    value={option.value}
+                  >
                     <Brain className="mr-2 h-4 w-4" />
                     {option.label}
                     <span className="ml-auto pl-4 text-xs text-muted-foreground">
@@ -1339,7 +1355,7 @@ export const ChatToolbar = memo(function ChatToolbar({
       {/* Context viewer dialog */}
       {viewingContext && (
         <Dialog open={true} onOpenChange={() => setViewingContext(null)}>
-          <DialogContent className="!max-w-[calc(100vw-8rem)] !w-[calc(100vw-8rem)] !h-[calc(100vh-8rem)] flex flex-col">
+          <DialogContent className="!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none sm:!w-[calc(100vw-8rem)] sm:!max-w-[calc(100vw-8rem)] sm:!h-[calc(100vh-8rem)] sm:!rounded-lg flex flex-col">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 {viewingContext.type === 'issue' && (

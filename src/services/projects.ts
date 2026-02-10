@@ -24,7 +24,8 @@ import { useProjectsStore } from '@/store/projects-store'
 import { useChatStore } from '@/store/chat-store'
 import { useUIStore } from '@/store/ui-store'
 
-import { hasBackend, isNativeApp } from '@/lib/environment'
+import { hasBackend } from '@/lib/environment'
+import { openExternal } from '@/lib/platform'
 
 // Check if a backend is available (Tauri IPC or WebSocket)
 // Kept as `isTauri` for backward compatibility across the codebase
@@ -1593,15 +1594,12 @@ export function useOpenBranchOnGitHub() {
       logger.debug('Opening branch on GitHub', { repoPath, branch })
 
       // Get the GitHub URL from backend
-      const url = await invoke<string>('get_github_branch_url', { repoPath, branch })
+      const url = await invoke<string>('get_github_branch_url', {
+        repoPath,
+        branch,
+      })
 
-      // Open URL based on environment
-      if (isNativeApp()) {
-        const { openUrl } = await import('@tauri-apps/plugin-opener')
-        await openUrl(url)
-      } else {
-        window.open(url, '_blank')
-      }
+      await openExternal(url)
 
       logger.info('Opened branch on GitHub', { url })
     },
@@ -1813,25 +1811,26 @@ export function useOpenProjectOnGitHub() {
       }
 
       // Get project data from cache or fetch
-      const projects = queryClient.getQueryData<Project[]>(projectsQueryKeys.list())
+      const projects = queryClient.getQueryData<Project[]>(
+        projectsQueryKeys.list()
+      )
       const project = projects?.find(p => p.id === projectId)
 
       if (!project?.path) {
         throw new Error('Project not found or has no path')
       }
 
-      logger.debug('Opening project on GitHub', { projectId, path: project.path })
+      logger.debug('Opening project on GitHub', {
+        projectId,
+        path: project.path,
+      })
 
       // Get the GitHub URL from backend
-      const url = await invoke<string>('get_github_repo_url', { repoPath: project.path })
+      const url = await invoke<string>('get_github_repo_url', {
+        repoPath: project.path,
+      })
 
-      // Open URL based on environment
-      if (isNativeApp()) {
-        const { openUrl } = await import('@tauri-apps/plugin-opener')
-        await openUrl(url)
-      } else {
-        window.open(url, '_blank')
-      }
+      await openExternal(url)
 
       logger.info('Opened project on GitHub', { url })
     },
@@ -1928,6 +1927,7 @@ export async function clearWorktreePr(worktreeId: string): Promise<void> {
  */
 export async function updateWorktreeCachedStatus(
   worktreeId: string,
+  branch: string | null,
   prStatus: string | null,
   checkStatus: string | null,
   behindCount: number | null,
@@ -1945,6 +1945,7 @@ export async function updateWorktreeCachedStatus(
 
   await invoke('update_worktree_cached_status', {
     worktreeId,
+    branch,
     prStatus,
     checkStatus,
     behindCount,
@@ -2008,10 +2009,12 @@ export function useUpdateProjectSettings() {
       projectId,
       defaultBranch,
       enabledMcpServers,
+      customSystemPrompt,
     }: {
       projectId: string
       defaultBranch?: string
       enabledMcpServers?: string[]
+      customSystemPrompt?: string
     }): Promise<Project> => {
       if (!isTauri()) {
         throw new Error('Not in Tauri context')
@@ -2022,6 +2025,7 @@ export function useUpdateProjectSettings() {
         projectId,
         defaultBranch,
         enabledMcpServers,
+        customSystemPrompt,
       })
       logger.info('Project settings updated', { project })
       return project

@@ -845,6 +845,7 @@ pub async fn send_chat_message(
     ai_language: Option<String>,
     allowed_tools: Option<Vec<String>>,
     mcp_config: Option<String>,
+    chrome_enabled: Option<bool>,
 ) -> Result<ChatMessage, String> {
     log::trace!("Sending chat message for session: {session_id}, worktree: {worktree_id}, model: {model:?}, execution_mode: {execution_mode:?}, thinking: {thinking_level:?}, effort: {effort_level:?}, disable_thinking_for_mode: {disable_thinking_for_mode:?}, allowed_tools: {allowed_tools:?}");
 
@@ -1046,6 +1047,25 @@ pub async fn send_chat_message(
     // Use passed parameter for parallel execution prompt (default false - experimental)
     let parallel_execution_prompt = parallel_execution_prompt_enabled.unwrap_or(false);
 
+    // Use passed parameter for Chrome browser integration (default false - beta)
+    let chrome = chrome_enabled.unwrap_or(false);
+
+    // Inject WebFetch/WebSearch in plan mode if preference is enabled
+    let mut final_allowed_tools = allowed_tools.unwrap_or_default();
+    if execution_mode.as_deref() == Some("plan") {
+        if let Ok(prefs) = crate::load_preferences(app.clone()).await {
+            if prefs.allow_web_tools_in_plan_mode {
+                final_allowed_tools.push("WebFetch".to_string());
+                final_allowed_tools.push("WebSearch".to_string());
+            }
+        }
+    }
+    let allowed_tools_for_cli = if final_allowed_tools.is_empty() {
+        None
+    } else {
+        Some(final_allowed_tools)
+    };
+
     // Load preferences for custom API configuration
     let custom_api_env_vars = if let Ok(preferences) = crate::load_preferences(app.clone()).await {
         let mut vars = Vec::new();
@@ -1114,11 +1134,12 @@ pub async fn send_chat_message(
             execution_mode.as_deref(),
             thinking_level.as_ref(),
             effort_level.as_ref(),
-            allowed_tools.as_deref(),
+            allowed_tools_for_cli.as_deref(),
             disable_thinking_in_non_plan_modes,
             parallel_execution_prompt,
             ai_language.as_deref(),
             mcp_config.as_deref(),
+            chrome,
             custom_api_env_vars.as_deref(),
         ) {
             Ok((pid, response)) => {
@@ -3103,7 +3124,7 @@ fn execute_digest_claude(
 pub async fn generate_session_digest(
     app: AppHandle,
     session_id: String,
-) -> Result<SessionDigestResponse, String> {
+) -> Result<SessionDigest, String> {
     log::trace!("Generating digest for session {}", session_id);
 
     // Load preferences to get model
@@ -3170,7 +3191,19 @@ pub async fn generate_session_digest(
     }
 
     // Call Claude CLI with JSON schema (non-streaming)
-    execute_digest_claude(&app, &prompt, &prefs.session_recap_model, &env_vars)
+    let response = execute_digest_claude(&app, &prompt, &prefs.session_recap_model, &env_vars)?;
+
+    Ok(SessionDigest {
+        chat_summary: response.chat_summary,
+        last_action: response.last_action,
+        created_at: Some(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        ),
+        message_count: Some(messages.len()),
+    })
 }
 
 /// Update a session's persisted digest
@@ -3228,6 +3261,26 @@ pub struct McpServerInfo {
     pub name: String,
     pub config: serde_json::Value,
     pub scope: String, // "user", "local", "project"
+    /// Whether the server is disabled in its config (has "disabled": true)
+    pub disabled: bool,
+}
+
+/// Health status of an MCP server as reported by `claude mcp list`
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum McpHealthStatus {
+    Connected,
+    NeedsAuthentication,
+    CouldNotConnect,
+    Disabled,
+    Unknown,
+}
+
+/// Result of a health check across all MCP servers
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct McpHealthResult {
+    pub statuses: std::collections::HashMap<String, McpHealthStatus>,
 }
 
 /// Discover MCP servers from all configuration sources:
@@ -3235,9 +3288,7 @@ pub struct McpServerInfo {
 /// - Local scope: ~/.claude.json under projects[worktreePath].mcpServers
 /// - Project scope: <worktree_path>/.mcp.json mcpServers
 #[tauri::command]
-pub async fn get_mcp_servers(
-    worktree_path: Option<String>,
-) -> Result<Vec<McpServerInfo>, String> {
+pub async fn get_mcp_servers(worktree_path: Option<String>) -> Result<Vec<McpServerInfo>, String> {
     let mut servers = Vec::new();
     let mut seen_names = std::collections::HashSet::new();
 
@@ -3266,10 +3317,15 @@ pub async fn get_mcp_servers(
                     if let Some(mcp) = project_val.get("mcpServers").and_then(|v| v.as_object()) {
                         for (name, config) in mcp {
                             if seen_names.insert(name.clone()) {
+                                let disabled = config
+                                    .get("disabled")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
                                 servers.push(McpServerInfo {
                                     name: name.clone(),
                                     config: config.clone(),
                                     scope: "local".to_string(),
+                                    disabled,
                                 });
                             }
                         }
@@ -3288,10 +3344,15 @@ pub async fn get_mcp_servers(
                     if let Some(mcp) = json.get("mcpServers").and_then(|v| v.as_object()) {
                         for (name, config) in mcp {
                             if seen_names.insert(name.clone()) {
+                                let disabled = config
+                                    .get("disabled")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
                                 servers.push(McpServerInfo {
                                     name: name.clone(),
                                     config: config.clone(),
                                     scope: "project".to_string(),
+                                    disabled,
                                 });
                             }
                         }
@@ -3306,10 +3367,15 @@ pub async fn get_mcp_servers(
         if let Some(mcp) = json.get("mcpServers").and_then(|v| v.as_object()) {
             for (name, config) in mcp {
                 if seen_names.insert(name.clone()) {
+                    let disabled = config
+                        .get("disabled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                     servers.push(McpServerInfo {
                         name: name.clone(),
                         config: config.clone(),
                         scope: "user".to_string(),
+                        disabled,
                     });
                 }
             }
@@ -3317,6 +3383,81 @@ pub async fn get_mcp_servers(
     }
 
     Ok(servers)
+}
+
+/// Parse `claude mcp list` text output into server health statuses.
+///
+/// Expected format per line: `name: url/path (Type) - Status`
+/// Examples:
+///   `notion: https://mcp.notion.com/mcp (HTTP) - ! Needs authentication`
+///   `filesystem: /usr/bin/fs (STDIO) - connected`
+fn parse_mcp_list_output(output: &str) -> std::collections::HashMap<String, McpHealthStatus> {
+    let mut statuses = std::collections::HashMap::new();
+
+    for line in output.lines() {
+        let line = line.trim();
+
+        // Skip header/empty lines
+        if line.is_empty() || line.starts_with("Checking MCP") {
+            continue;
+        }
+
+        // Extract server name (everything before first ':')
+        let Some((name, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim().to_string();
+
+        // Extract status (everything after last " - ")
+        let status_str = rest.rsplit_once(" - ").map(|(_, s)| s.trim()).unwrap_or("");
+
+        let status = if status_str.contains("connected") {
+            McpHealthStatus::Connected
+        } else if status_str.contains("Needs authentication") {
+            McpHealthStatus::NeedsAuthentication
+        } else if status_str.contains("Could not connect") {
+            McpHealthStatus::CouldNotConnect
+        } else if status_str.contains("disabled") {
+            McpHealthStatus::Disabled
+        } else {
+            McpHealthStatus::Unknown
+        };
+
+        statuses.insert(name, status);
+    }
+
+    statuses
+}
+
+/// Check health status of all MCP servers by running `claude mcp list`.
+#[tauri::command]
+pub async fn check_mcp_health(app: AppHandle) -> Result<McpHealthResult, String> {
+    let cli_path = get_cli_binary_path(&app)?;
+
+    if !cli_path.exists() {
+        return Err("Claude CLI not installed".to_string());
+    }
+
+    log::debug!("Running: claude mcp list");
+
+    let output = silent_command(&cli_path)
+        .args(["mcp", "list"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("Failed to run claude mcp list: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("claude mcp list failed: {stderr}"));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let statuses = parse_mcp_list_output(&stdout);
+
+    log::debug!("MCP health check: {} servers", statuses.len());
+
+    Ok(McpHealthResult { statuses })
 }
 
 #[cfg(test)]
@@ -3408,5 +3549,42 @@ also not json"#;
         let result = extract_text_from_stream_json(output);
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), "After tool");
+    }
+
+    #[test]
+    fn test_parse_mcp_list_output() {
+        let output = "\
+Checking MCP server health...
+
+notion: https://mcp.notion.com/mcp (HTTP) - ! Needs authentication
+filesystem: /usr/bin/fs-server (STDIO) - connected
+broken: http://localhost:9999 (HTTP) - ! Could not connect
+my-disabled: /usr/bin/disabled (STDIO) - disabled";
+
+        let statuses = parse_mcp_list_output(output);
+        assert_eq!(statuses.len(), 4);
+        assert_eq!(
+            statuses.get("notion"),
+            Some(&McpHealthStatus::NeedsAuthentication)
+        );
+        assert_eq!(
+            statuses.get("filesystem"),
+            Some(&McpHealthStatus::Connected)
+        );
+        assert_eq!(
+            statuses.get("broken"),
+            Some(&McpHealthStatus::CouldNotConnect)
+        );
+        assert_eq!(
+            statuses.get("my-disabled"),
+            Some(&McpHealthStatus::Disabled)
+        );
+    }
+
+    #[test]
+    fn test_parse_mcp_list_output_empty() {
+        let output = "Checking MCP server health...\n\n";
+        let statuses = parse_mcp_list_output(output);
+        assert!(statuses.is_empty());
     }
 }

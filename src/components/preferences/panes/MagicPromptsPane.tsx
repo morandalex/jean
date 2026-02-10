@@ -18,6 +18,7 @@ import {
   DEFAULT_CODE_REVIEW_PROMPT,
   DEFAULT_CONTEXT_SUMMARY_PROMPT,
   DEFAULT_RESOLVE_CONFLICTS_PROMPT,
+  DEFAULT_INVESTIGATE_WORKFLOW_RUN_PROMPT,
   DEFAULT_MAGIC_PROMPTS,
   DEFAULT_MAGIC_PROMPT_MODELS,
   type MagicPrompts,
@@ -41,110 +42,186 @@ interface PromptConfig {
   defaultModel: ClaudeModel
 }
 
-const PROMPT_CONFIGS: PromptConfig[] = [
+interface PromptSection {
+  label: string
+  configs: PromptConfig[]
+}
+
+const PROMPT_SECTIONS: PromptSection[] = [
   {
-    key: 'investigate_issue',
-    modelKey: 'investigate_model',
-    label: 'Investigate Issue',
-    description: 'Prompt for analyzing GitHub issues loaded into the context.',
-    variables: [
-      { name: '{issueRefs}', description: 'Issue numbers (e.g., #123, #456)' },
+    label: 'Investigation',
+    configs: [
       {
-        name: '{issueWord}',
-        description: '"issue" or "issues" based on count',
+        key: 'investigate_issue',
+        modelKey: 'investigate_model',
+        label: 'Investigate Issue',
+        description:
+          'Prompt for analyzing GitHub issues loaded into the context.',
+        variables: [
+          {
+            name: '{issueRefs}',
+            description: 'Issue numbers (e.g., #123, #456)',
+          },
+          {
+            name: '{issueWord}',
+            description: '"issue" or "issues" based on count',
+          },
+        ],
+        defaultValue: DEFAULT_INVESTIGATE_ISSUE_PROMPT,
+        defaultModel: 'opus',
+      },
+      {
+        key: 'investigate_pr',
+        modelKey: 'investigate_model',
+        label: 'Investigate PR',
+        description:
+          'Prompt for analyzing GitHub pull requests loaded into the context.',
+        variables: [
+          {
+            name: '{prRefs}',
+            description: 'PR numbers (e.g., #123, #456)',
+          },
+          {
+            name: '{prWord}',
+            description: '"pull request" or "pull requests" based on count',
+          },
+        ],
+        defaultValue: DEFAULT_INVESTIGATE_PR_PROMPT,
+        defaultModel: 'opus',
+      },
+      {
+        key: 'investigate_workflow_run',
+        modelKey: 'investigate_model',
+        label: 'Investigate Workflow Run',
+        description:
+          'Prompt for investigating failed GitHub Actions workflow runs.',
+        variables: [
+          {
+            name: '{workflowName}',
+            description: 'Name of the workflow (e.g., CI, Deploy)',
+          },
+          {
+            name: '{runUrl}',
+            description: 'URL to the workflow run on GitHub',
+          },
+          { name: '{runId}', description: 'Numeric ID of the workflow run' },
+          { name: '{branch}', description: 'Branch the workflow ran on' },
+          {
+            name: '{displayTitle}',
+            description: 'Commit message or PR title that triggered the run',
+          },
+        ],
+        defaultValue: DEFAULT_INVESTIGATE_WORKFLOW_RUN_PROMPT,
+        defaultModel: 'opus',
       },
     ],
-    defaultValue: DEFAULT_INVESTIGATE_ISSUE_PROMPT,
-    defaultModel: 'opus',
   },
   {
-    key: 'investigate_pr',
-    modelKey: 'investigate_model',
-    label: 'Investigate PR',
-    description:
-      'Prompt for analyzing GitHub pull requests loaded into the context.',
-    variables: [
-      { name: '{prRefs}', description: 'PR numbers (e.g., #123, #456)' },
+    label: 'Git Operations',
+    configs: [
       {
-        name: '{prWord}',
-        description: '"pull request" or "pull requests" based on count',
+        key: 'code_review',
+        modelKey: 'code_review_model',
+        label: 'Code Review',
+        description: 'Prompt for AI-powered code review of your changes.',
+        variables: [
+          {
+            name: '{branch_info}',
+            description: 'Source and target branch names',
+          },
+          { name: '{commits}', description: 'Commit history' },
+          { name: '{diff}', description: 'Code changes diff' },
+          {
+            name: '{uncommitted_section}',
+            description: 'Unstaged changes if any',
+          },
+        ],
+        defaultValue: DEFAULT_CODE_REVIEW_PROMPT,
+        defaultModel: 'opus',
+      },
+      {
+        key: 'commit_message',
+        modelKey: 'commit_message_model',
+        label: 'Commit Message',
+        description:
+          'Prompt for generating commit messages from staged changes.',
+        variables: [
+          { name: '{status}', description: 'Git status output' },
+          { name: '{diff}', description: 'Staged changes diff' },
+          {
+            name: '{recent_commits}',
+            description: 'Recent commit messages for style',
+          },
+          { name: '{remote_info}', description: 'Remote repository info' },
+        ],
+        defaultValue: DEFAULT_COMMIT_MESSAGE_PROMPT,
+        defaultModel: 'haiku',
+      },
+      {
+        key: 'pr_content',
+        modelKey: 'pr_content_model',
+        label: 'PR Description',
+        description:
+          'Prompt for generating pull request titles and descriptions.',
+        variables: [
+          {
+            name: '{current_branch}',
+            description: 'Name of the feature branch',
+          },
+          {
+            name: '{target_branch}',
+            description: 'Branch to merge into (e.g., main)',
+          },
+          {
+            name: '{commit_count}',
+            description: 'Number of commits in the PR',
+          },
+          { name: '{commits}', description: 'List of commit messages' },
+          { name: '{diff}', description: 'Git diff of all changes' },
+        ],
+        defaultValue: DEFAULT_PR_CONTENT_PROMPT,
+        defaultModel: 'haiku',
+      },
+      {
+        key: 'resolve_conflicts',
+        modelKey: 'resolve_conflicts_model',
+        label: 'Resolve Conflicts',
+        description: 'Instructions appended to conflict resolution prompts.',
+        variables: [],
+        defaultValue: DEFAULT_RESOLVE_CONFLICTS_PROMPT,
+        defaultModel: 'opus',
       },
     ],
-    defaultValue: DEFAULT_INVESTIGATE_PR_PROMPT,
-    defaultModel: 'opus',
   },
   {
-    key: 'pr_content',
-    modelKey: 'pr_content_model',
-    label: 'PR Content',
-    description: 'Prompt for generating pull request titles and descriptions.',
-    variables: [
-      { name: '{current_branch}', description: 'Name of the feature branch' },
+    label: 'Session',
+    configs: [
       {
-        name: '{target_branch}',
-        description: 'Branch to merge into (e.g., main)',
+        key: 'context_summary',
+        modelKey: 'context_summary_model',
+        label: 'Context Summary',
+        description:
+          'Prompt for summarizing conversations when saving context.',
+        variables: [
+          {
+            name: '{project_name}',
+            description: 'Name of the current project',
+          },
+          { name: '{date}', description: 'Current timestamp' },
+          {
+            name: '{conversation}',
+            description: 'Full conversation history',
+          },
+        ],
+        defaultValue: DEFAULT_CONTEXT_SUMMARY_PROMPT,
+        defaultModel: 'haiku',
       },
-      { name: '{commit_count}', description: 'Number of commits in the PR' },
-      { name: '{commits}', description: 'List of commit messages' },
-      { name: '{diff}', description: 'Git diff of all changes' },
     ],
-    defaultValue: DEFAULT_PR_CONTENT_PROMPT,
-    defaultModel: 'haiku',
-  },
-  {
-    key: 'commit_message',
-    modelKey: 'commit_message_model',
-    label: 'Commit Message',
-    description: 'Prompt for generating commit messages from staged changes.',
-    variables: [
-      { name: '{status}', description: 'Git status output' },
-      { name: '{diff}', description: 'Staged changes diff' },
-      {
-        name: '{recent_commits}',
-        description: 'Recent commit messages for style',
-      },
-      { name: '{remote_info}', description: 'Remote repository info' },
-    ],
-    defaultValue: DEFAULT_COMMIT_MESSAGE_PROMPT,
-    defaultModel: 'haiku',
-  },
-  {
-    key: 'code_review',
-    modelKey: 'code_review_model',
-    label: 'Code Review',
-    description: 'Prompt for AI-powered code review of your changes.',
-    variables: [
-      { name: '{branch_info}', description: 'Source and target branch names' },
-      { name: '{commits}', description: 'Commit history' },
-      { name: '{diff}', description: 'Code changes diff' },
-      { name: '{uncommitted_section}', description: 'Unstaged changes if any' },
-    ],
-    defaultValue: DEFAULT_CODE_REVIEW_PROMPT,
-    defaultModel: 'haiku',
-  },
-  {
-    key: 'context_summary',
-    modelKey: 'context_summary_model',
-    label: 'Context Summary',
-    description: 'Prompt for summarizing conversations when saving context.',
-    variables: [
-      { name: '{project_name}', description: 'Name of the current project' },
-      { name: '{date}', description: 'Current timestamp' },
-      { name: '{conversation}', description: 'Full conversation history' },
-    ],
-    defaultValue: DEFAULT_CONTEXT_SUMMARY_PROMPT,
-    defaultModel: 'opus',
-  },
-  {
-    key: 'resolve_conflicts',
-    modelKey: 'resolve_conflicts_model',
-    label: 'Resolve Conflicts',
-    description: 'Instructions appended to conflict resolution prompts.',
-    variables: [],
-    defaultValue: DEFAULT_RESOLVE_CONFLICTS_PROMPT,
-    defaultModel: 'opus',
   },
 ]
+
+// Flat list for lookups
+const PROMPT_CONFIGS = PROMPT_SECTIONS.flatMap(s => s.configs)
 
 const MODEL_OPTIONS: { value: ClaudeModel; label: string }[] = [
   { value: 'opus', label: 'Opus' },
@@ -163,15 +240,17 @@ export const MagicPromptsPane: React.FC = () => {
   const currentPrompts = preferences?.magic_prompts ?? DEFAULT_MAGIC_PROMPTS
   const currentModels =
     preferences?.magic_prompt_models ?? DEFAULT_MAGIC_PROMPT_MODELS
+  // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
   const selectedConfig = PROMPT_CONFIGS.find(c => c.key === selectedKey)!
   const currentValue =
     currentPrompts[selectedKey] ?? selectedConfig.defaultValue
   const currentModel =
     currentModels[selectedConfig.modelKey] ?? selectedConfig.defaultModel
-  const isModified = currentValue !== selectedConfig.defaultValue
+  const isModified = currentPrompts[selectedKey] !== null
 
   // Sync local value when selection changes or external value updates
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setLocalValue(currentValue)
   }, [currentValue, selectedKey])
 
@@ -196,16 +275,19 @@ export const MagicPromptsPane: React.FC = () => {
       // Set new timeout for debounced save
       saveTimeoutRef.current = setTimeout(() => {
         if (!preferences) return
+        // Save null if matches default (auto-updates on new versions), otherwise save the value
+        const valueToSave =
+          newValue === selectedConfig.defaultValue ? null : newValue
         savePreferences.mutate({
           ...preferences,
           magic_prompts: {
             ...currentPrompts,
-            [selectedKey]: newValue,
+            [selectedKey]: valueToSave,
           },
         })
       }, 500)
     },
-    [preferences, savePreferences, currentPrompts, selectedKey]
+    [preferences, savePreferences, currentPrompts, selectedKey, selectedConfig.defaultValue]
   )
 
   const handleBlur = useCallback(() => {
@@ -214,11 +296,13 @@ export const MagicPromptsPane: React.FC = () => {
       saveTimeoutRef.current = null
     }
     if (localValue !== currentValue && preferences) {
+      const valueToSave =
+        localValue === selectedConfig.defaultValue ? null : localValue
       savePreferences.mutate({
         ...preferences,
         magic_prompts: {
           ...currentPrompts,
-          [selectedKey]: localValue,
+          [selectedKey]: valueToSave,
         },
       })
     }
@@ -229,6 +313,7 @@ export const MagicPromptsPane: React.FC = () => {
     savePreferences,
     currentPrompts,
     selectedKey,
+    selectedConfig.defaultValue,
   ])
 
   const handleReset = useCallback(() => {
@@ -237,16 +322,10 @@ export const MagicPromptsPane: React.FC = () => {
       ...preferences,
       magic_prompts: {
         ...currentPrompts,
-        [selectedKey]: selectedConfig.defaultValue,
+        [selectedKey]: null,
       },
     })
-  }, [
-    preferences,
-    savePreferences,
-    currentPrompts,
-    selectedKey,
-    selectedConfig.defaultValue,
-  ])
+  }, [preferences, savePreferences, currentPrompts, selectedKey])
 
   const handleModelChange = useCallback(
     (model: ClaudeModel) => {
@@ -263,45 +342,53 @@ export const MagicPromptsPane: React.FC = () => {
   )
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(85vh - 8rem)' }}>
-      {/* Prompt selector grid */}
-      <div className="grid grid-cols-3 gap-1.5 mb-4 shrink-0">
-        {PROMPT_CONFIGS.map(config => {
-          const promptIsModified =
-            currentPrompts[config.key] !== config.defaultValue
-          const promptModel =
-            currentModels[config.modelKey] ?? config.defaultModel
-          return (
-            <button
-              key={config.key}
-              onClick={() => setSelectedKey(config.key)}
-              className={cn(
-                'px-3 py-2 rounded-lg border text-left transition-colors',
-                'hover:bg-muted/50',
-                selectedKey === config.key
-                  ? 'border-primary bg-primary/5'
-                  : 'border-border bg-card'
-              )}
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-sm font-medium truncate">
-                  {config.label}
-                  {promptIsModified && (
-                    <span className="text-muted-foreground ml-1">*</span>
-                  )}
-                </span>
-                <span
-                  className={cn(
-                    'text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0',
-                    'bg-muted text-muted-foreground'
-                  )}
-                >
-                  {promptModel}
-                </span>
-              </div>
-            </button>
-          )
-        })}
+    <div className="flex flex-col min-h-0 flex-1">
+      {/* Prompt selector grid grouped by section */}
+      <div className="mb-4 shrink-0 space-y-3">
+        {PROMPT_SECTIONS.map(section => (
+          <div key={section.label}>
+            <h4 className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1.5">
+              {section.label}
+            </h4>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {section.configs.map(config => {
+                const promptIsModified = currentPrompts[config.key] !== null
+                const promptModel =
+                  currentModels[config.modelKey] ?? config.defaultModel
+                return (
+                  <button
+                    key={config.key}
+                    onClick={() => setSelectedKey(config.key)}
+                    className={cn(
+                      'px-3 py-2 rounded-lg border text-left transition-colors',
+                      'hover:bg-muted/50',
+                      selectedKey === config.key
+                        ? 'border-primary bg-primary/5'
+                        : 'border-border bg-card'
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-sm font-medium truncate">
+                        {config.label}
+                        {promptIsModified && (
+                          <span className="text-muted-foreground ml-1">*</span>
+                        )}
+                      </span>
+                      <span
+                        className={cn(
+                          'text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0',
+                          'bg-muted text-muted-foreground'
+                        )}
+                      >
+                        {promptModel}
+                      </span>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ))}
       </div>
 
       {/* Selected prompt details */}

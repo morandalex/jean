@@ -159,6 +159,10 @@ pub struct AppPreferences {
     pub default_enabled_mcp_servers: Vec<String>, // MCP server names enabled by default (empty = none)
     #[serde(default)]
     pub has_seen_feature_tour: bool, // Whether user has seen the feature tour onboarding
+    #[serde(default = "default_chrome_enabled")]
+    pub chrome_enabled: bool, // Enable browser automation via Chrome extension
+    #[serde(default = "default_zoom_level")]
+    pub zoom_level: u32, // Zoom level percentage (50-200, default 100)
     #[serde(default)]
     pub custom_api_enabled: bool, // Enable custom API configuration (default: false)
     #[serde(default)]
@@ -298,6 +302,14 @@ fn default_parallel_execution_prompt_enabled() -> bool {
     false // Disabled by default (experimental)
 }
 
+fn default_chrome_enabled() -> bool {
+    true // Enabled by default
+}
+
+fn default_zoom_level() -> u32 {
+    100 // 100% = no zoom
+}
+
 fn default_allow_web_tools_in_plan_mode() -> bool {
     true // Enabled by default
 }
@@ -330,23 +342,27 @@ fn default_show_keybinding_hints() -> bool {
 // Magic Prompts - Customizable prompts for AI-powered features
 // =============================================================================
 
-/// Customizable prompts for AI-powered features
+/// Customizable prompts for AI-powered features.
+/// Fields are Option<String>: None = use current app default (auto-updates on new versions),
+/// Some(text) = user customization (preserved across updates).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MagicPrompts {
-    #[serde(default = "default_investigate_issue_prompt")]
-    pub investigate_issue: String,
-    #[serde(default = "default_investigate_pr_prompt")]
-    pub investigate_pr: String,
-    #[serde(default = "default_pr_content_prompt")]
-    pub pr_content: String,
-    #[serde(default = "default_commit_message_prompt")]
-    pub commit_message: String,
-    #[serde(default = "default_code_review_prompt")]
-    pub code_review: String,
-    #[serde(default = "default_context_summary_prompt")]
-    pub context_summary: String,
-    #[serde(default = "default_resolve_conflicts_prompt")]
-    pub resolve_conflicts: String,
+    #[serde(default)]
+    pub investigate_issue: Option<String>,
+    #[serde(default)]
+    pub investigate_pr: Option<String>,
+    #[serde(default)]
+    pub pr_content: Option<String>,
+    #[serde(default)]
+    pub commit_message: Option<String>,
+    #[serde(default)]
+    pub code_review: Option<String>,
+    #[serde(default)]
+    pub context_summary: Option<String>,
+    #[serde(default)]
+    pub resolve_conflicts: Option<String>,
+    #[serde(default)]
+    pub investigate_workflow_run: Option<String>,
 }
 
 fn default_investigate_issue_prompt() -> String {
@@ -394,8 +410,16 @@ Investigate the loaded GitHub {prWord} ({prRefs})
 2. Understand what the PR is trying to accomplish and branch info (head → base)
 3. Explore the codebase to understand the context
 4. Analyze if the implementation matches the PR description
-5. Identify action items from reviewer feedback
-6. Propose next steps to get the PR merged
+5. Security review - check the changes for:
+   - Malicious or obfuscated code (eval, encoded strings, hidden network calls, data exfiltration)
+   - Suspicious dependency additions or version changes (typosquatting, hijacked packages)
+   - Hardcoded secrets, tokens, API keys, or credentials
+   - Backdoors, reverse shells, or unauthorized remote access
+   - Unsafe deserialization, command injection, SQL injection, XSS
+   - Weakened auth/permissions (removed checks, broadened access, disabled validation)
+   - Suspicious file system or environment variable access
+6. Identify action items from reviewer feedback
+7. Propose next steps to get the PR merged
 
 </instructions>
 
@@ -404,6 +428,7 @@ Investigate the loaded GitHub {prWord} ({prRefs})
 
 - Be thorough but focused
 - Pay attention to reviewer feedback and requested changes
+- Flag any security concerns prominently, even minor ones
 - If multiple approaches exist, explain trade-offs
 - Reference specific file paths and line numbers
 
@@ -468,7 +493,14 @@ fn default_code_review_prompt() -> String {
 
 <instructions>
 Focus on:
-- Security vulnerabilities
+- Security & supply-chain risks:
+  - Malicious or obfuscated code (eval, encoded strings, hidden network calls, data exfiltration)
+  - Suspicious dependency additions or version changes (typosquatting, hijacked packages)
+  - Hardcoded secrets, tokens, API keys, or credentials
+  - Backdoors, reverse shells, or unauthorized remote access
+  - Unsafe deserialization, command injection, SQL injection, XSS
+  - Weakened auth/permissions (removed checks, broadened access, disabled validation)
+  - Suspicious file system or environment variable access
 - Performance issues
 - Code quality and maintainability (use /check skill if available to run linters/tests)
 - Potential bugs
@@ -517,6 +549,24 @@ After resolving each file's conflicts, stage it with `git add`. Then run the app
         .to_string()
 }
 
+fn default_investigate_workflow_run_prompt() -> String {
+    r#"Investigate the failed GitHub Actions workflow run for "{workflowName}" on branch `{branch}`.
+
+**Context:**
+- Workflow: {workflowName}
+- Commit/PR: {displayTitle}
+- Branch: {branch}
+- Run URL: {runUrl}
+
+**Instructions:**
+1. Use the GitHub CLI to fetch the workflow run logs: `gh run view {runId} --log-failed`
+2. Read the error output carefully to identify the failure cause
+3. Explore the relevant code in the codebase to understand the context
+4. Determine if this is a code issue, configuration issue, or flaky test
+5. Propose a fix with specific files and changes needed"#
+        .to_string()
+}
+
 /// Per-prompt model overrides for magic prompts
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MagicPromptModels {
@@ -554,13 +604,39 @@ impl Default for MagicPromptModels {
 impl Default for MagicPrompts {
     fn default() -> Self {
         Self {
-            investigate_issue: default_investigate_issue_prompt(),
-            investigate_pr: default_investigate_pr_prompt(),
-            pr_content: default_pr_content_prompt(),
-            commit_message: default_commit_message_prompt(),
-            code_review: default_code_review_prompt(),
-            context_summary: default_context_summary_prompt(),
-            resolve_conflicts: default_resolve_conflicts_prompt(),
+            investigate_issue: None,
+            investigate_pr: None,
+            pr_content: None,
+            commit_message: None,
+            code_review: None,
+            context_summary: None,
+            resolve_conflicts: None,
+            investigate_workflow_run: None,
+        }
+    }
+}
+
+impl MagicPrompts {
+    /// Migrate prompts that match the current default to None.
+    /// This ensures users who never customized a prompt get auto-updated defaults.
+    fn migrate_defaults(&mut self) {
+        let defaults: [(fn() -> String, &mut Option<String>); 8] = [
+            (default_investigate_issue_prompt, &mut self.investigate_issue),
+            (default_investigate_pr_prompt, &mut self.investigate_pr),
+            (default_pr_content_prompt, &mut self.pr_content),
+            (default_commit_message_prompt, &mut self.commit_message),
+            (default_code_review_prompt, &mut self.code_review),
+            (default_context_summary_prompt, &mut self.context_summary),
+            (default_resolve_conflicts_prompt, &mut self.resolve_conflicts),
+            (default_investigate_workflow_run_prompt, &mut self.investigate_workflow_run),
+        ];
+
+        for (default_fn, field) in defaults {
+            if let Some(ref value) = field {
+                if value == &default_fn() {
+                    *field = None;
+                }
+            }
         }
     }
 }
@@ -612,6 +688,8 @@ impl Default for AppPreferences {
             default_effort_level: default_effort_level(),
             default_enabled_mcp_servers: Vec::new(),
             has_seen_feature_tour: false,
+            chrome_enabled: default_chrome_enabled(),
+            zoom_level: default_zoom_level(),
             custom_api_enabled: false,
             anthropic_base_url: None,
             anthropic_auth_token: None,
@@ -753,10 +831,14 @@ async fn load_preferences(app: AppHandle) -> Result<AppPreferences, String> {
         format!("Failed to read preferences file: {e}")
     })?;
 
-    let preferences: AppPreferences = serde_json::from_str(&contents).map_err(|e| {
+    let mut preferences: AppPreferences = serde_json::from_str(&contents).map_err(|e| {
         log::error!("Failed to parse preferences JSON: {e}");
         format!("Failed to parse preferences: {e}")
     })?;
+
+    // Migrate magic prompts: convert prompts matching current defaults to None
+    // so they auto-update when new defaults are shipped
+    preferences.magic_prompts.migrate_defaults();
 
     log::trace!("Successfully loaded preferences");
     Ok(preferences)
@@ -1315,9 +1397,12 @@ fn fix_macos_path() {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
 
     // Spawn a login (-l) + interactive (-i) shell to source all config files
-    // including .zshrc where tools like bun, nvm add their PATH entries
+    // including .zshrc where tools like bun, nvm add their PATH entries.
+    // Use `printenv PATH` instead of `echo $PATH` because fish shell prints
+    // $PATH as space-separated (it's a list in fish), while printenv always
+    // outputs the raw colon-separated environment variable.
     let output = silent_command(&shell)
-        .args(["-l", "-i", "-c", "echo $PATH"])
+        .args(["-l", "-i", "-c", "/usr/bin/printenv PATH"])
         .output();
 
     if let Ok(output) = output {
@@ -1390,19 +1475,50 @@ pub fn run() {
         }
     }
 
-    // Build log targets conditionally (skip webview in headless mode)
+    // Build log targets conditionally
     let mut log_targets = vec![tauri_plugin_log::Target::new(
         tauri_plugin_log::TargetKind::Stdout,
     )];
-    if !headless {
+    if cfg!(debug_assertions) {
+        // Dev mode: Stdout + LogDir (file) on all platforms.
+        // Skip Webview target — frontend console overrides forward to the plugin,
+        // so a Webview target would create an infinite loop:
+        //   console.log → plugin.trace → Webview → console.log → ...
+
+        // Clear old log files on startup so each dev session starts fresh.
+        // Tauri's LogDir writes to ~/Library/Logs/{bundle_id}/ on macOS,
+        // {LOCALAPPDATA}/{bundle_id}/logs/ on Windows, etc.
+        #[cfg(target_os = "macos")]
+        let log_dir = dirs::home_dir().map(|d| d.join("Library/Logs/com.jean.desktop"));
+        #[cfg(target_os = "windows")]
+        let log_dir = dirs::data_local_dir().map(|d| d.join("com.jean.desktop/logs"));
+        #[cfg(target_os = "linux")]
+        let log_dir = dirs::config_local_dir().map(|d| d.join("com.jean.desktop/logs"));
+        if let Some(log_dir) = log_dir {
+            if log_dir.exists() {
+                if let Ok(entries) = std::fs::read_dir(&log_dir) {
+                    for entry in entries.flatten() {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+
         log_targets.push(tauri_plugin_log::Target::new(
-            tauri_plugin_log::TargetKind::Webview,
+            tauri_plugin_log::TargetKind::LogDir { file_name: None },
+        ));
+    } else {
+        // Prod: Webview target + macOS-only file logging
+        if !headless {
+            log_targets.push(tauri_plugin_log::Target::new(
+                tauri_plugin_log::TargetKind::Webview,
+            ));
+        }
+        #[cfg(target_os = "macos")]
+        log_targets.push(tauri_plugin_log::Target::new(
+            tauri_plugin_log::TargetKind::LogDir { file_name: None },
         ));
     }
-    #[cfg(target_os = "macos")]
-    log_targets.push(tauri_plugin_log::Target::new(
-        tauri_plugin_log::TargetKind::LogDir { file_name: None },
-    ));
 
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1419,6 +1535,7 @@ pub fn run() {
                 // Silence noisy external crates
                 .level_for("globset", log::LevelFilter::Warn)
                 .level_for("ignore", log::LevelFilter::Warn)
+                .level_for("tauri_plugin_updater", log::LevelFilter::Info)
                 .targets(log_targets)
                 .build(),
         )
@@ -1713,6 +1830,8 @@ pub fn run() {
             projects::remove_pr_context,
             projects::get_pr_context_content,
             projects::get_issue_context_content,
+            // GitHub Actions commands
+            projects::list_workflow_runs,
             // Saved context commands
             projects::attach_saved_context,
             projects::remove_saved_context,
@@ -1756,6 +1875,7 @@ pub fn run() {
             // Chat commands - Session-based messaging
             chat::send_chat_message,
             chat::get_mcp_servers,
+            chat::check_mcp_health,
             chat::clear_session_history,
             chat::set_session_model,
             chat::set_session_thinking_level,

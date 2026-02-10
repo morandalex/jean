@@ -39,6 +39,8 @@ export interface Project {
   avatar_path?: string
   /** MCP server names enabled by default for this project */
   enabled_mcp_servers?: string[]
+  /** Custom system prompt appended to every session execution */
+  custom_system_prompt?: string
 }
 
 /**
@@ -196,11 +198,11 @@ export interface WorktreePathExistsEvent {
     number: number
     title: string
     body?: string
-    comments: Array<{
+    comments: {
       author: { login: string }
       body: string
       createdAt: string
-    }>
+    }[]
   }
 }
 
@@ -219,11 +221,11 @@ export interface WorktreeBranchExistsEvent {
     number: number
     title: string
     body?: string
-    comments: Array<{
+    comments: {
       author: { login: string }
       body: string
       createdAt: string
-    }>
+    }[]
   }
   /** PR context to use when creating a new worktree with the suggested name */
   pr_context?: {
@@ -232,17 +234,17 @@ export interface WorktreeBranchExistsEvent {
     body?: string
     headRefName: string
     baseRefName: string
-    comments: Array<{
+    comments: {
       author: { login: string }
       body: string
       createdAt: string
-    }>
-    reviews: Array<{
+    }[]
+    reviews: {
       author: { login: string }
       body: string
       state: string
       submittedAt: string
-    }>
+    }[]
     diff?: string
   }
 }

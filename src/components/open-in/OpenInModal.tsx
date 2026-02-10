@@ -6,6 +6,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { invoke } from '@/lib/transport'
 import { useUIStore } from '@/store/ui-store'
 import { useProjectsStore } from '@/store/projects-store'
 import { useChatStore } from '@/store/chat-store'
@@ -68,8 +69,20 @@ export function OpenInModal() {
         key: 'T',
         nativeOnly: true,
       },
-      { id: 'finder', label: 'Finder', icon: Folder, key: 'F', nativeOnly: true },
-      { id: 'github', label: 'GitHub', icon: Github, key: 'G', nativeOnly: false },
+      {
+        id: 'finder',
+        label: 'Finder',
+        icon: Folder,
+        key: 'F',
+        nativeOnly: true,
+      },
+      {
+        id: 'github',
+        label: 'GitHub',
+        icon: Github,
+        key: 'G',
+        nativeOnly: false,
+      },
     ]
 
     // Filter out native-only options in web view
@@ -138,9 +151,12 @@ export function OpenInModal() {
         case 'github': {
           const branch = worktree?.branch
           if (!branch) {
-            notify('No branch found for this worktree', undefined, {
-              type: 'error',
-            })
+            // No worktree branch - open project GitHub page instead
+            if (selectedProjectId) {
+              invoke('open_project_on_github', { projectId: selectedProjectId })
+            } else {
+              notify('No project selected', undefined, { type: 'error' })
+            }
             break
           }
           openOnGitHub.mutate({ repoPath: targetPath, branch })
@@ -159,6 +175,7 @@ export function OpenInModal() {
       worktree,
       preferences,
       setOpenInModalOpen,
+      selectedProjectId,
     ]
   )
 

@@ -261,16 +261,12 @@ function executeKeybindingAction(
         activeWorktreePath,
       } = chatStore
 
-      // Block in canvas views (project dashboard or worktree canvas) UNLESS session modal is open
+      // Block only when there's no worktree context at all (e.g., project dashboard with nothing selected)
       const selectedWorktreeId = useProjectsStore.getState().selectedWorktreeId
       const worktreeIdToCheck = selectedWorktreeId ?? activeWorktreeId
-      const isViewingCanvas = worktreeIdToCheck
-        ? chatStore.isViewingCanvasTab(worktreeIdToCheck)
-        : false
-      const sessionModalOpen = uiStore.sessionChatModalOpen
 
-      if (!sessionModalOpen && (!activeWorktreePath || isViewingCanvas)) {
-        notify('Open a session to use magic commands', undefined, {
+      if (!worktreeIdToCheck && !activeWorktreePath) {
+        notify('Select a worktree to use magic commands', undefined, {
           type: 'error',
         })
         break
@@ -312,7 +308,11 @@ function executeKeybindingAction(
           const termStore = useTerminalStore.getState()
           const activeTerminalId = termStore.activeTerminalIds[wId]
           if (activeTerminalId) {
-            invoke('stop_terminal', { terminalId: activeTerminalId }).catch(() => {})
+            invoke('stop_terminal', { terminalId: activeTerminalId }).catch(
+              () => {
+                /* noop */
+              }
+            )
             disposeTerminal(activeTerminalId)
             termStore.removeTerminal(wId, activeTerminalId)
             const remaining = termStore.terminals[wId] ?? []
@@ -442,8 +442,16 @@ export function useMainWindowEventListeners() {
         }
       }
 
-      // Skip when magic modal is open - let it handle its own shortcuts
-      if (useUIStore.getState().magicModalOpen) return
+      // Skip when a modal/dialog is open - let it handle its own shortcuts
+      const uiState = useUIStore.getState()
+      if (
+        uiState.magicModalOpen ||
+        uiState.newWorktreeModalOpen ||
+        uiState.commandPaletteOpen ||
+        uiState.preferencesOpen
+      )
+        return
+      if (useProjectsStore.getState().projectSettingsDialogOpen) return
 
       // Look up matching action in keybindings
       const keybindings = keybindingsRef.current

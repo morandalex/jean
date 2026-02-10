@@ -45,8 +45,10 @@ const createTestQueryClient = () =>
   })
 
 const createWrapper = (queryClient: QueryClient) => {
-  return ({ children }: { children: React.ReactNode }) =>
+  const Wrapper = ({ children }: { children: React.ReactNode }) =>
     createElement(QueryClientProvider, { client: queryClient }, children)
+  Wrapper.displayName = 'TestQueryClientWrapper'
+  return Wrapper
 }
 
 describe('preferences service', () => {
@@ -121,6 +123,8 @@ describe('preferences service', () => {
         default_effort_level: 'high',
         default_enabled_mcp_servers: [],
         has_seen_feature_tour: false,
+        chrome_enabled: true,
+        zoom_level: 100,
       }
       vi.mocked(invoke).mockResolvedValueOnce(mockPreferences)
 
@@ -212,6 +216,8 @@ describe('preferences service', () => {
         default_effort_level: 'high',
         default_enabled_mcp_servers: [],
         has_seen_feature_tour: false,
+        chrome_enabled: true,
+        zoom_level: 100,
       }
       vi.mocked(invoke).mockResolvedValueOnce(prefsWithOldBinding)
 
@@ -280,6 +286,8 @@ describe('preferences service', () => {
         default_effort_level: 'high',
         default_enabled_mcp_servers: [],
         has_seen_feature_tour: false,
+        chrome_enabled: true,
+        zoom_level: 100,
       }
 
       const { result } = renderHook(() => useSavePreferences(), {
@@ -346,6 +354,8 @@ describe('preferences service', () => {
         default_effort_level: 'high',
         default_enabled_mcp_servers: [],
         has_seen_feature_tour: false,
+        chrome_enabled: true,
+        zoom_level: 100,
       }
 
       const { result } = renderHook(() => useSavePreferences(), {
@@ -412,6 +422,8 @@ describe('preferences service', () => {
         default_effort_level: 'high',
         default_enabled_mcp_servers: [],
         has_seen_feature_tour: false,
+        chrome_enabled: true,
+        zoom_level: 100,
       }
 
       const { result } = renderHook(() => useSavePreferences(), {
@@ -476,6 +488,8 @@ describe('preferences service', () => {
         default_effort_level: 'high',
         default_enabled_mcp_servers: [],
         has_seen_feature_tour: false,
+        chrome_enabled: true,
+        zoom_level: 100,
       }
 
       const { result } = renderHook(() => useSavePreferences(), {

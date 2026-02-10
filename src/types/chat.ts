@@ -721,6 +721,21 @@ export interface McpServerInfo {
   config: unknown
   /** Configuration scope: user (~/.claude.json global), local (~/.claude.json per-project), project (.mcp.json) */
   scope: 'user' | 'local' | 'project'
+  /** Whether the server has "disabled": true in its config */
+  disabled: boolean
+}
+
+/** Health status of an MCP server as reported by `claude mcp list` */
+export type McpHealthStatus =
+  | 'connected'
+  | 'needsAuthentication'
+  | 'couldNotConnect'
+  | 'disabled'
+  | 'unknown'
+
+/** Result of a health check across all MCP servers */
+export interface McpHealthResult {
+  statuses: Record<string, McpHealthStatus>
 }
 
 // ============================================================================
@@ -860,4 +875,8 @@ export interface SessionDigest {
   chat_summary: string
   /** One sentence describing what was just completed */
   last_action: string
+  /** When the digest was created (unix epoch seconds) */
+  created_at?: number
+  /** Number of messages when this digest was generated */
+  message_count?: number
 }

@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { invoke } from '@/lib/transport'
+import { generateId } from '@/lib/uuid'
 import { toast } from 'sonner'
 import { formatShortcutDisplay, DEFAULT_KEYBINDINGS } from '@/types/keybindings'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -34,7 +35,12 @@ import {
   chatQueryKeys,
   markPlanApproved as markPlanApprovedService,
 } from '@/services/chat'
-import { useWorktree, useProjects, useRunScript } from '@/services/projects'
+import {
+  useWorktree,
+  useProjects,
+  useRunScript,
+  projectsQueryKeys,
+} from '@/services/projects'
 import {
   githubQueryKeys,
   useLoadedIssueContexts,
@@ -52,7 +58,10 @@ import {
   type ClaudeModel,
 } from '@/store/chat-store'
 import { usePreferences, useSavePreferences } from '@/services/preferences'
+import { DEFAULT_INVESTIGATE_WORKFLOW_RUN_PROMPT } from '@/types/preferences'
+import type { Project, Worktree } from '@/types/projects'
 import type {
+  ChatMessage,
   ToolCall,
   ThinkingLevel,
   EffortLevel,
@@ -64,7 +73,7 @@ import type {
   PendingFile,
 } from '@/types/chat'
 import { isAskUserQuestion, isExitPlanMode, isTodoWrite } from '@/types/chat'
-import { getFilename } from '@/lib/path-utils'
+import { getFilename, normalizePath } from '@/lib/path-utils'
 import { cn } from '@/lib/utils'
 import { PermissionApproval } from './PermissionApproval'
 import { SetupScriptOutput } from './SetupScriptOutput'
@@ -95,9 +104,21 @@ import {
   VirtualizedMessageList,
   type VirtualizedMessageListHandle,
 } from './VirtualizedMessageList'
+import {
+  extractImagePaths,
+  extractTextFilePaths,
+  extractFileMentionPaths,
+  extractSkillPaths,
+  stripAllMarkers,
+} from './message-content-utils'
 import { useUIStore } from '@/store/ui-store'
 import { useProjectsStore } from '@/store/projects-store'
-import { useMcpServers, buildMcpConfigJson } from '@/services/mcp'
+import {
+  useMcpServers,
+  buildMcpConfigJson,
+  invalidateMcpServers,
+  getNewServersToAutoEnable,
+} from '@/services/mcp'
 import type { McpServerInfo } from '@/types/chat'
 import { useGitStatus } from '@/services/git-status'
 import { isNativeApp } from '@/lib/environment'
@@ -127,7 +148,10 @@ import {
   useMessageHandlers,
   GIT_ALLOWED_TOOLS,
 } from './hooks/useMessageHandlers'
-import { useMagicCommands } from './hooks/useMagicCommands'
+import {
+  useMagicCommands,
+  type WorkflowRunDetail,
+} from './hooks/useMagicCommands'
 import { useDragAndDropImages } from './hooks/useDragAndDropImages'
 
 // PERFORMANCE: Stable empty array references to prevent infinite render loops
@@ -263,8 +287,13 @@ export function ChatWindow({
     isFetching: isSessionsFetching,
   } = useSessions(activeWorktreeId, activeWorktreePath)
 
+  const uiStateInitialized = useUIStore(state => state.uiStateInitialized)
+
   // Sync active session from backend if store doesn't have one
   useEffect(() => {
+    // Wait for UI state to be restored from persisted storage first,
+    // otherwise we'd overwrite the restored activeSessionIds with the first session
+    if (!uiStateInitialized) return
     // Skip while refetching - stale cached data could overwrite a valid selection
     // (e.g., when creating a new session, the cache doesn't include it yet)
     if (!activeWorktreeId || !sessionsData || isSessionsFetching) return
@@ -282,7 +311,7 @@ export function ChatWindow({
         store.setActiveSession(activeWorktreeId, targetSession)
       }
     }
-  }, [sessionsData, activeWorktreeId, isSessionsFetching])
+  }, [sessionsData, activeWorktreeId, isSessionsFetching, uiStateInitialized])
 
   // Use backend's active session if store doesn't have one yet
   if (!activeSessionId && sessionsData?.sessions.length) {
@@ -312,6 +341,7 @@ export function ChatWindow({
   const isViewingCanvasTab = canvasEnabled
     ? canvasOnlyMode || isViewingCanvasTabRaw
     : false
+  const sessionModalOpen = useUIStore(state => state.sessionChatModalOpen)
   const focusChatShortcut = formatShortcutDisplay(
     (preferences?.keybindings?.focus_chat_input ??
       DEFAULT_KEYBINDINGS.focus_chat_input) as string
@@ -399,12 +429,6 @@ export function ChatWindow({
   const { data: attachedSavedContexts } = useAttachedSavedContexts(
     activeWorktreeId ?? null
   )
-  // Use live status if available, otherwise fall back to cached
-  const behindCount =
-    gitStatus?.behind_count ?? worktree?.cached_behind_count ?? 0
-  const aheadCount =
-    gitStatus?.unpushed_count ?? worktree?.cached_unpushed_count ?? 0
-  const hasBranchUpdates = behindCount > 0
   // Diff stats with cached fallback
   const uncommittedAdded =
     gitStatus?.uncommitted_added ?? worktree?.cached_uncommitted_added ?? 0
@@ -453,21 +477,48 @@ export function ChatWindow({
   const sessionEffortLevel = useChatStore(state =>
     deferredSessionId ? state.effortLevels[deferredSessionId] : undefined
   )
-  const selectedEffortLevel: EffortLevel = sessionEffortLevel ?? defaultEffortLevel
+  const selectedEffortLevel: EffortLevel =
+    sessionEffortLevel ?? defaultEffortLevel
 
   // MCP servers: fetch available servers and get per-session enabled state
   const { data: mcpServersData } = useMcpServers(activeWorktreePath)
-  const availableMcpServers = mcpServersData ?? []
-  const sessionEnabledMcpServers = useChatStore(state =>
-    deferredSessionId
-      ? state.enabledMcpServers[deferredSessionId]
-      : undefined
+  const availableMcpServers = useMemo(
+    () => mcpServersData ?? [],
+    [mcpServersData]
   )
-  const enabledMcpServers =
-    sessionEnabledMcpServers ??
-    project?.enabled_mcp_servers ??
-    preferences?.default_enabled_mcp_servers ??
-    []
+
+  // Re-read MCP config when switching worktrees
+  useEffect(() => {
+    if (activeWorktreePath) invalidateMcpServers(activeWorktreePath)
+  }, [activeWorktreePath])
+  const sessionEnabledMcpServers = useChatStore(state =>
+    deferredSessionId ? state.enabledMcpServers[deferredSessionId] : undefined
+  )
+  // Resolve enabled servers from session → project → global defaults,
+  // then auto-include any newly discovered (non-disabled) servers
+  const baseEnabledMcpServers = useMemo(
+    () =>
+      sessionEnabledMcpServers ??
+      project?.enabled_mcp_servers ??
+      preferences?.default_enabled_mcp_servers ??
+      [],
+    [
+      sessionEnabledMcpServers,
+      project?.enabled_mcp_servers,
+      preferences?.default_enabled_mcp_servers,
+    ]
+  )
+  const newAutoEnabled = useMemo(
+    () => getNewServersToAutoEnable(availableMcpServers, baseEnabledMcpServers),
+    [availableMcpServers, baseEnabledMcpServers]
+  )
+  const enabledMcpServers = useMemo(
+    () =>
+      newAutoEnabled.length > 0
+        ? [...baseEnabledMcpServers, ...newAutoEnabled]
+        : baseEnabledMcpServers,
+    [baseEnabledMcpServers, newAutoEnabled]
+  )
 
   // CLI version for adaptive thinking feature detection
   const { data: cliStatus } = useClaudeCliStatus()
@@ -902,7 +953,13 @@ export function ChatWindow({
     window.addEventListener('create-new-session', handleCreateNewSession)
     return () =>
       window.removeEventListener('create-new-session', handleCreateNewSession)
-  }, [activeWorktreeId, activeWorktreePath, createSession, isModal, canvasOnlyMode])
+  }, [
+    activeWorktreeId,
+    activeWorktreePath,
+    createSession,
+    isModal,
+    canvasOnlyMode,
+  ])
 
   // Listen for cycle-execution-mode event from keybinding (SHIFT+TAB)
   useEffect(() => {
@@ -1043,6 +1100,11 @@ export function ChatWindow({
       setLastSentMessage(activeSessionId, queuedMsg.message)
       setError(activeSessionId, null)
       addSendingSession(activeSessionId)
+      // Invalidate sessions list so canvas cards pick up running state
+      // even if Zustand re-render is deferred during dialog close
+      queryClient.invalidateQueries({
+        queryKey: chatQueryKeys.sessions(activeWorktreeId),
+      })
       // Capture the execution mode this message is being sent with
       setExecutingMode(activeSessionId, queuedMsg.executionMode)
       // Track the model being used for this session (needed for permission approval flow)
@@ -1051,18 +1113,11 @@ export function ChatWindow({
       // Get session-approved tools to include
       const sessionApprovedTools = getApprovedTools(activeSessionId)
 
-      // Build base allowed tools (git always, web tools if enabled)
-      const webTools = preferences?.allow_web_tools_in_plan_mode
-        ? ['WebFetch', 'WebSearch']
-        : []
-      const baseAllowedTools = [...GIT_ALLOWED_TOOLS, ...webTools]
-
+      // Build allowed tools (git always; WebFetch/WebSearch injected by backend based on prefs + mode)
       const allowedTools =
         sessionApprovedTools.length > 0
-          ? [...baseAllowedTools, ...sessionApprovedTools]
-          : baseAllowedTools.length > GIT_ALLOWED_TOOLS.length
-            ? baseAllowedTools
-            : undefined
+          ? [...GIT_ALLOWED_TOOLS, ...sessionApprovedTools]
+          : undefined
 
       // Build full message with attachment refs for backend
       const fullMessage = buildMessageWithRefs(queuedMsg)
@@ -1081,6 +1136,7 @@ export function ChatWindow({
           mcpConfig: queuedMsg.mcpConfig,
           parallelExecutionPromptEnabled:
             preferences?.parallel_execution_prompt_enabled ?? false,
+          chromeEnabled: preferences?.chrome_enabled ?? false,
           aiLanguage: preferences?.ai_language,
           allowedTools,
         },
@@ -1097,7 +1153,9 @@ export function ChatWindow({
       activeWorktreePath,
       buildMessageWithRefs,
       sendMessage,
+      queryClient,
       preferences?.parallel_execution_prompt_enabled,
+      preferences?.chrome_enabled,
       preferences?.ai_language,
       preferences?.allow_web_tools_in_plan_mode,
     ]
@@ -1170,6 +1228,7 @@ export function ChatWindow({
           ),
           parallelExecutionPromptEnabled:
             preferences?.parallel_execution_prompt_enabled ?? false,
+          chromeEnabled: preferences?.chrome_enabled ?? false,
           aiLanguage: preferences?.ai_language,
         },
         { onSettled: () => inputRef.current?.focus() }
@@ -1258,7 +1317,7 @@ export function ChatWindow({
         .getState()
         .hasManualThinkingOverride(activeSessionId)
       const queuedMessage: QueuedMessage = {
-        id: crypto.randomUUID(),
+        id: generateId(),
         message,
         pendingImages: images,
         pendingFiles: files,
@@ -1377,7 +1436,9 @@ export function ChatWindow({
           sessionId: activeSessionId,
           key: 'model',
           value: model,
-        }).catch(() => {})
+        }).catch(() => {
+          /* noop */
+        })
       }
     },
     [activeSessionId, activeWorktreeId, activeWorktreePath, setSessionModel]
@@ -1414,29 +1475,25 @@ export function ChatWindow({
         sessionId,
         key: 'thinkingLevel',
         value: level,
-      }).catch(() => {})
+      }).catch(() => {
+        /* noop */
+      })
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mutate is stable, refs used for IDs
     []
   )
 
-  const handleToolbarEffortLevelChange = useCallback(
-    (level: EffortLevel) => {
-      const sessionId = activeSessionIdRef.current
-      if (!sessionId) return
-      useChatStore.getState().setEffortLevel(sessionId, level)
-    },
-    []
-  )
+  const handleToolbarEffortLevelChange = useCallback((level: EffortLevel) => {
+    const sessionId = activeSessionIdRef.current
+    if (!sessionId) return
+    useChatStore.getState().setEffortLevel(sessionId, level)
+  }, [])
 
-  const handleToggleMcpServer = useCallback(
-    (serverName: string) => {
-      const sessionId = activeSessionIdRef.current
-      if (!sessionId) return
-      useChatStore.getState().toggleMcpServer(sessionId, serverName)
-    },
-    []
-  )
+  const handleToggleMcpServer = useCallback((serverName: string) => {
+    const sessionId = activeSessionIdRef.current
+    if (!sessionId) return
+    useChatStore.getState().toggleMcpServer(sessionId, serverName)
+  }, [])
 
   const handleOpenProjectSettings = useCallback(() => {
     if (!worktree?.project_id) return
@@ -1452,7 +1509,9 @@ export function ChatWindow({
           sessionId: activeSessionId,
           key: 'executionMode',
           value: mode,
-        }).catch(() => {})
+        }).catch(() => {
+          /* noop */
+        })
       }
     },
     [activeSessionId, setExecutionMode]
@@ -1651,6 +1710,7 @@ Begin your investigation now.`
         ),
         parallelExecutionPromptEnabled:
           preferences?.parallel_execution_prompt_enabled ?? false,
+        chromeEnabled: preferences?.chrome_enabled ?? false,
         aiLanguage: preferences?.ai_language,
       },
       { onSettled: () => inputRef.current?.focus() }
@@ -1663,6 +1723,7 @@ Begin your investigation now.`
     preferences?.magic_prompts?.investigate_pr,
     preferences?.magic_prompt_models?.investigate_model,
     preferences?.parallel_execution_prompt_enabled,
+    preferences?.chrome_enabled,
     preferences?.ai_language,
   ])
 
@@ -1709,6 +1770,247 @@ Begin your investigation now.`
     useUIStore.getState().setCheckoutPRModalOpen(true)
   }, [])
 
+  // Handle investigate workflow run - sends investigation prompt for a failed GitHub Actions run
+  const handleInvestigateWorkflowRun = useCallback(
+    async (detail: WorkflowRunDetail) => {
+      console.warn('[INVESTIGATE-WF] Handler called with detail:', {
+        workflowName: detail.workflowName,
+        branch: detail.branch,
+        projectPath: detail.projectPath,
+        runId: detail.runId,
+      })
+
+      const customPrompt =
+        preferences?.magic_prompts?.investigate_workflow_run
+      const template =
+        customPrompt && customPrompt.trim()
+          ? customPrompt
+          : DEFAULT_INVESTIGATE_WORKFLOW_RUN_PROMPT
+
+      const prompt = template
+        .replace(/\{workflowName\}/g, detail.workflowName)
+        .replace(/\{runUrl\}/g, detail.runUrl)
+        .replace(/\{runId\}/g, detail.runId)
+        .replace(/\{branch\}/g, detail.branch)
+        .replace(/\{displayTitle\}/g, detail.displayTitle)
+
+      const investigateModel =
+        preferences?.magic_prompt_models?.investigate_model ??
+        selectedModelRef.current
+
+      // Find the right worktree for this branch
+      let targetWorktreeId: string | null = null
+      let targetWorktreePath: string | null = null
+
+      if (detail.projectPath) {
+        console.warn('[INVESTIGATE-WF] Fetching projects...')
+        // Use fetchQuery to ensure data is loaded (not just cached)
+        const projects = await queryClient.fetchQuery({
+          queryKey: projectsQueryKeys.list(),
+          queryFn: () => invoke<Project[]>('list_projects'),
+          staleTime: 1000 * 60,
+        })
+        const project = projects?.find(p => p.path === detail.projectPath)
+        console.warn('[INVESTIGATE-WF] Project lookup:', {
+          projectPath: detail.projectPath,
+          found: !!project,
+          projectId: project?.id,
+          projectName: project?.name,
+          allProjectPaths: projects?.map(p => p.path),
+        })
+
+        if (project) {
+          let worktrees: Worktree[] = []
+          try {
+            console.warn('[INVESTIGATE-WF] Fetching worktrees for project:', project.id)
+            worktrees = await queryClient.fetchQuery({
+              queryKey: projectsQueryKeys.worktrees(project.id),
+              queryFn: () =>
+                invoke<Worktree[]>('list_worktrees', {
+                  projectId: project.id,
+                }),
+              staleTime: 1000 * 60,
+            })
+            console.warn('[INVESTIGATE-WF] Worktrees fetched:', worktrees.map(w => ({
+              id: w.id,
+              branch: w.branch,
+              status: w.status,
+              session_type: w.session_type,
+              path: w.path,
+            })))
+          } catch (err) {
+            console.error('[INVESTIGATE-WF] Failed to fetch worktrees:', err)
+          }
+
+          // status is optional — undefined or 'ready' both mean usable
+          const isUsable = (w: Worktree) =>
+            !w.status || w.status === 'ready'
+
+          if (worktrees.length > 0) {
+            // Find worktree matching the run's branch
+            const matching = worktrees.find(
+              w => w.branch === detail.branch && isUsable(w)
+            )
+            console.warn('[INVESTIGATE-WF] Branch match:', {
+              targetBranch: detail.branch,
+              matchingWorktree: matching ? { id: matching.id, branch: matching.branch, status: matching.status } : null,
+            })
+            if (matching) {
+              targetWorktreeId = matching.id
+              targetWorktreePath = matching.path
+            } else {
+              // Fall back to the base worktree (first usable one)
+              const base = worktrees.find(w => isUsable(w))
+              console.warn('[INVESTIGATE-WF] No branch match, fallback to base:', {
+                baseWorktree: base ? { id: base.id, branch: base.branch, status: base.status } : null,
+              })
+              if (base) {
+                targetWorktreeId = base.id
+                targetWorktreePath = base.path
+              }
+            }
+          } else {
+            console.warn('[INVESTIGATE-WF] No worktrees found (empty array)')
+          }
+
+          // No usable worktrees — create the base session first
+          if (!targetWorktreeId) {
+            console.warn('[INVESTIGATE-WF] No usable worktree found, creating base session for project:', project.id)
+            try {
+              const baseSession = await invoke<Worktree>(
+                'create_base_session',
+                { projectId: project.id }
+              )
+              console.warn('[INVESTIGATE-WF] Base session created:', {
+                id: baseSession.id,
+                path: baseSession.path,
+                branch: baseSession.branch,
+                status: baseSession.status,
+              })
+              queryClient.invalidateQueries({
+                queryKey: projectsQueryKeys.worktrees(project.id),
+              })
+              targetWorktreeId = baseSession.id
+              targetWorktreePath = baseSession.path
+            } catch (error) {
+              console.error('[INVESTIGATE-WF] Failed to create base session:', error)
+              toast.error(`Failed to open base session: ${error}`)
+              return
+            }
+          }
+        }
+      } else {
+        console.warn('[INVESTIGATE-WF] No projectPath in detail, skipping project lookup')
+      }
+
+      // Final fallback: use active worktree
+      if (!targetWorktreeId || !targetWorktreePath) {
+        console.warn('[INVESTIGATE-WF] Using active worktree as final fallback:', {
+          activeWorktreeId: activeWorktreeIdRef.current,
+          activeWorktreePath: activeWorktreePathRef.current,
+        })
+        targetWorktreeId = activeWorktreeIdRef.current
+        targetWorktreePath = activeWorktreePathRef.current
+      }
+
+      if (!targetWorktreeId || !targetWorktreePath) {
+        console.error('[INVESTIGATE-WF] No worktree found at all, aborting')
+        toast.error('No worktree found for this branch')
+        return
+      }
+
+      console.warn('[INVESTIGATE-WF] Target worktree resolved:', {
+        worktreeId: targetWorktreeId,
+        worktreePath: targetWorktreePath,
+      })
+
+      // Capture for closure stability
+      const worktreeId = targetWorktreeId
+      const worktreePath = targetWorktreePath
+
+      const sendInvestigateMessage = (targetSessionId: string) => {
+        console.warn('[INVESTIGATE-WF] Sending investigate message to session:', targetSessionId)
+        const {
+          addSendingSession,
+          setLastSentMessage,
+          setError,
+          setSelectedModel,
+          setExecutingMode,
+        } = useChatStore.getState()
+
+        setLastSentMessage(targetSessionId, prompt)
+        setError(targetSessionId, null)
+        addSendingSession(targetSessionId)
+        setSelectedModel(targetSessionId, investigateModel)
+        setExecutingMode(targetSessionId, executionModeRef.current)
+
+        sendMessage.mutate(
+          {
+            sessionId: targetSessionId,
+            worktreeId,
+            worktreePath,
+            message: prompt,
+            model: investigateModel,
+            executionMode: executionModeRef.current,
+            thinkingLevel: selectedThinkingLevelRef.current,
+            effortLevel: useAdaptiveThinkingRef.current
+              ? selectedEffortLevelRef.current
+              : undefined,
+            mcpConfig: buildMcpConfigJson(
+              mcpServersDataRef.current,
+              enabledMcpServersRef.current
+            ),
+            parallelExecutionPromptEnabled:
+              preferences?.parallel_execution_prompt_enabled ?? false,
+            chromeEnabled: preferences?.chrome_enabled ?? false,
+            aiLanguage: preferences?.ai_language,
+          },
+          { onSettled: () => inputRef.current?.focus() }
+        )
+      }
+
+      // Switch to the target worktree, create a new session, then send the prompt
+      const { setActiveWorktree, setActiveSession } = useChatStore.getState()
+      const { selectWorktree, expandProject } = useProjectsStore.getState()
+      console.warn('[INVESTIGATE-WF] Switching to worktree:', worktreeId)
+      setActiveWorktree(worktreeId, worktreePath)
+      selectWorktree(worktreeId)
+
+      // Expand the project in sidebar so user can see the worktree
+      const projects = queryClient.getQueryData<Project[]>(
+        projectsQueryKeys.list()
+      )
+      const project = projects?.find(p => p.path === detail.projectPath)
+      if (project) expandProject(project.id)
+
+      console.warn('[INVESTIGATE-WF] Creating new session in worktree:', worktreeId)
+      createSession.mutate(
+        { worktreeId, worktreePath },
+        {
+          onSuccess: session => {
+            console.warn('[INVESTIGATE-WF] New session created:', session.id)
+            setActiveSession(worktreeId, session.id)
+            sendInvestigateMessage(session.id)
+          },
+          onError: error => {
+            console.error('[INVESTIGATE-WF] Failed to create session:', error)
+            toast.error(`Failed to create session: ${error}`)
+          },
+        }
+      )
+    },
+    [
+      sendMessage,
+      createSession,
+      queryClient,
+      preferences?.magic_prompts?.investigate_workflow_run,
+      preferences?.magic_prompt_models?.investigate_model,
+      preferences?.parallel_execution_prompt_enabled,
+      preferences?.chrome_enabled,
+      preferences?.ai_language,
+    ]
+  )
+
   // Listen for magic-command events from MagicModal
   // Pass isModal and isViewingCanvasTab to prevent duplicate listeners when modal is open over canvas
   useMagicCommands({
@@ -1724,8 +2026,10 @@ Begin your investigation now.`
     handleResolveConflicts,
     handleInvestigate,
     handleCheckoutPR,
+    handleInvestigateWorkflowRun,
     isModal,
     isViewingCanvasTab,
+    sessionModalOpen,
   })
 
   // Listen for command palette context events
@@ -1821,6 +2125,56 @@ Begin your investigation now.`
     pendingPlanMessage,
   })
 
+  // Copy a sent user message to the clipboard with attachment metadata
+  // When pasted back, ChatInput detects the custom format and restores attachments
+  const handleCopyToInput = useCallback(async (message: ChatMessage) => {
+    // Extract clean text (without attachment markers)
+    const cleanText = stripAllMarkers(message.content)
+
+    // Extract attachment paths from the raw message content
+    const imagePaths = extractImagePaths(message.content)
+    const textFilePaths = extractTextFilePaths(message.content)
+    const fileMentionPaths = extractFileMentionPaths(message.content)
+    const skillPaths = extractSkillPaths(message.content)
+
+    // Build metadata for skill names
+    const skills = skillPaths.map(path => {
+      const parts = normalizePath(path).split('/')
+      const skillsIdx = parts.findIndex(p => p === 'skills')
+      const name =
+        skillsIdx >= 0 && parts[skillsIdx + 1]
+          ? (parts[skillsIdx + 1] ?? getFilename(path))
+          : getFilename(path)
+      return { name, path }
+    })
+
+    // Build JSON metadata for attachments
+    const metadata = JSON.stringify({
+      images: imagePaths,
+      textFiles: textFilePaths,
+      files: fileMentionPaths,
+      skills,
+    })
+
+    // Write to clipboard: plain text + HTML with embedded metadata
+    // The HTML contains a hidden span with JSON so ChatInput can detect it on paste
+    const htmlContent = `<span data-jean-prompt="${encodeURIComponent(metadata)}">${cleanText.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</span>`
+
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          'text/plain': new Blob([cleanText], { type: 'text/plain' }),
+          'text/html': new Blob([htmlContent], { type: 'text/html' }),
+        }),
+      ])
+      toast.success('Prompt copied')
+    } catch {
+      // Fallback to plain text
+      await navigator.clipboard.writeText(cleanText)
+      toast.success('Text copied (without attachments)')
+    }
+  }, [])
+
   // Listen for approve-plan keyboard shortcut event
   // Skip when on canvas view (non-modal) - CanvasGrid handles it there
   useEffect(() => {
@@ -1869,7 +2223,10 @@ Begin your investigation now.`
 
     window.addEventListener('approve-plan-yolo', handleApprovePlanYoloEvent)
     return () =>
-      window.removeEventListener('approve-plan-yolo', handleApprovePlanYoloEvent)
+      window.removeEventListener(
+        'approve-plan-yolo',
+        handleApprovePlanYoloEvent
+      )
   }, [
     isModal,
     isViewingCanvasTab,
@@ -1929,6 +2286,7 @@ Begin your investigation now.`
             ),
             parallelExecutionPromptEnabled:
               preferences?.parallel_execution_prompt_enabled ?? false,
+            chromeEnabled: preferences?.chrome_enabled ?? false,
             aiLanguage: preferences?.ai_language,
           },
           {
@@ -1968,7 +2326,13 @@ Begin your investigation now.`
         'review-fix-message',
         handleReviewFixMessage as EventListener
       )
-  }, [sendMessage, createSession])
+  }, [
+    sendMessage,
+    createSession,
+    preferences?.parallel_execution_prompt_enabled,
+    preferences?.chrome_enabled,
+    preferences?.ai_language,
+  ])
 
   // Handle removing a queued message
   const handleRemoveQueuedMessage = useCallback(
@@ -2028,7 +2392,7 @@ Begin your investigation now.`
       // Commands are executed immediately by sending as the message
       // The command name (e.g., "/commit") is sent directly, Claude CLI interprets it
       const queuedMessage: QueuedMessage = {
-        id: crypto.randomUUID(),
+        id: generateId(),
         message: commandName,
         pendingImages: [],
         pendingFiles: [],
@@ -2251,6 +2615,7 @@ Begin your investigation now.`
                             getSubmittedAnswers={getSubmittedAnswers}
                             areQuestionsSkipped={areQuestionsSkipped}
                             isFindingFixed={isFindingFixed}
+                            onCopyToInput={handleCopyToInput}
                             shouldScrollToBottom={isAtBottom}
                             onScrollToBottomHandled={
                               handleScrollToBottomHandled
@@ -2344,72 +2709,72 @@ Begin your investigation now.`
                 {/* Input container - full width, centered content */}
                 <div className="bg-sidebar">
                   <div className="mx-auto max-w-7xl">
-                    {/* Pending file preview (@ mentions) */}
-                    <FilePreview
-                      files={currentPendingFiles}
-                      onRemove={handleRemovePendingFile}
-                      disabled={isSending}
-                    />
-
-                    {/* Pending image preview */}
-                    <ImagePreview
-                      images={currentPendingImages}
-                      onRemove={handleRemovePendingImage}
-                      disabled={isSending}
-                    />
-
-                    {/* Pending text file preview */}
-                    <TextFilePreview
-                      textFiles={currentPendingTextFiles}
-                      onRemove={handleRemovePendingTextFile}
-                      disabled={isSending}
-                    />
-
-                    {/* Pending skills preview */}
-                    {currentPendingSkills.length > 0 && (
-                      <div className="px-4 md:px-6 pt-2 flex flex-wrap gap-2">
-                        {currentPendingSkills.map(skill => (
-                          <SkillBadge
-                            key={skill.id}
-                            skill={skill}
-                            onRemove={() => handleRemovePendingSkill(skill.id)}
-                          />
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Task widget - shows current session's active todos */}
-                    {/* Show if: has todos AND (no dismissal OR source differs from dismissed message) */}
-                    {activeTodos.length > 0 &&
-                      (dismissedTodoMessageId === null ||
-                        (todoSourceMessageId !== null &&
-                          todoSourceMessageId !== dismissedTodoMessageId)) && (
-                        <div className="px-4 md:px-6 pt-2">
-                          <TodoWidget
-                            todos={normalizeTodosForDisplay(
-                              activeTodos,
-                              isFromStreaming
-                            )}
-                            isStreaming={isSending}
-                            onClose={() =>
-                              setDismissedTodoMessageId(
-                                todoSourceMessageId ?? '__streaming__'
-                              )
-                            }
-                          />
-                        </div>
-                      )}
-
                     {/* Input area - unified container with textarea and toolbar */}
                     <form
                       ref={formRef}
                       onSubmit={handleSubmit}
                       className={cn(
-                        'relative rounded-lg transition-all duration-150',
+                        'relative overflow-hidden rounded-lg transition-all duration-150',
                         isDragging &&
                           'ring-2 ring-primary ring-inset bg-primary/5'
                       )}
                     >
+                      {/* Pending file preview (@ mentions) */}
+                      <FilePreview
+                        files={currentPendingFiles}
+                        onRemove={handleRemovePendingFile}
+                        disabled={isSending}
+                      />
+
+                      {/* Pending image preview */}
+                      <ImagePreview
+                        images={currentPendingImages}
+                        onRemove={handleRemovePendingImage}
+                        disabled={isSending}
+                      />
+
+                      {/* Pending text file preview */}
+                      <TextFilePreview
+                        textFiles={currentPendingTextFiles}
+                        onRemove={handleRemovePendingTextFile}
+                        disabled={isSending}
+                      />
+
+                      {/* Pending skills preview */}
+                      {currentPendingSkills.length > 0 && (
+                        <div className="px-4 md:px-6 pt-2 flex flex-wrap gap-2">
+                          {currentPendingSkills.map(skill => (
+                            <SkillBadge
+                              key={skill.id}
+                              skill={skill}
+                              onRemove={() => handleRemovePendingSkill(skill.id)}
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Task widget - shows current session's active todos */}
+                      {/* Show if: has todos AND (no dismissal OR source differs from dismissed message) */}
+                      {activeTodos.length > 0 &&
+                        (dismissedTodoMessageId === null ||
+                          (todoSourceMessageId !== null &&
+                            todoSourceMessageId !== dismissedTodoMessageId)) && (
+                          <div className="px-4 md:px-6 pt-2">
+                            <TodoWidget
+                              todos={normalizeTodosForDisplay(
+                                activeTodos,
+                                isFromStreaming
+                              )}
+                              isStreaming={isSending}
+                              onClose={() =>
+                                setDismissedTodoMessageId(
+                                  todoSourceMessageId ?? '__streaming__'
+                                )
+                              }
+                            />
+                          </div>
+                        )}
+
                       {/* Textarea section */}
                       <div className="px-4 pt-3 pb-2 md:px-6">
                         <ChatInput
@@ -2439,13 +2804,11 @@ Begin your investigation now.`
                         selectedEffortLevel={selectedEffortLevel}
                         thinkingOverrideActive={
                           executionMode !== 'plan' &&
-                          (useAdaptiveThinkingFlag || selectedThinkingLevel !== 'off') &&
+                          (useAdaptiveThinkingFlag ||
+                            selectedThinkingLevel !== 'off') &&
                           !hasManualThinkingOverride
                         }
                         useAdaptiveThinking={useAdaptiveThinkingFlag}
-                        hasBranchUpdates={hasBranchUpdates}
-                        behindCount={behindCount}
-                        aheadCount={aheadCount}
                         baseBranch={gitStatus?.base_branch ?? 'main'}
                         uncommittedAdded={uncommittedAdded}
                         uncommittedRemoved={uncommittedRemoved}
@@ -2572,11 +2935,21 @@ Begin your investigation now.`
                   : undefined
               }
               onApprove={updatedPlan => {
-                if (!activeSessionId || !activeWorktreeId || !activeWorktreePath) return
+                if (
+                  !activeSessionId ||
+                  !activeWorktreeId ||
+                  !activeWorktreePath
+                )
+                  return
 
                 // Mark plan as approved if there's a pending plan message
                 if (pendingPlanMessage) {
-                  markPlanApprovedService(activeWorktreeId, activeWorktreePath, activeSessionId, pendingPlanMessage.id)
+                  markPlanApprovedService(
+                    activeWorktreeId,
+                    activeWorktreePath,
+                    activeSessionId,
+                    pendingPlanMessage.id
+                  )
                   // Optimistically update query cache
                   queryClient.setQueryData<Session>(
                     chatQueryKeys.session(activeSessionId),
@@ -2589,7 +2962,9 @@ Begin your investigation now.`
                           pendingPlanMessage.id,
                         ],
                         messages: old.messages.map(msg =>
-                          msg.id === pendingPlanMessage.id ? { ...msg, plan_approved: true } : msg
+                          msg.id === pendingPlanMessage.id
+                            ? { ...msg, plan_approved: true }
+                            : msg
                         ),
                       }
                     }
@@ -2602,11 +2977,12 @@ Begin your investigation now.`
                   : 'Approved'
 
                 // Queue instead of immediate execution
-                const { enqueueMessage, setExecutionMode } = useChatStore.getState()
+                const { enqueueMessage, setExecutionMode } =
+                  useChatStore.getState()
                 setExecutionMode(activeSessionId, 'build')
 
                 const queuedMessage: QueuedMessage = {
-                  id: crypto.randomUUID(),
+                  id: generateId(),
                   message,
                   pendingImages: [],
                   pendingFiles: [],
@@ -2629,11 +3005,21 @@ Begin your investigation now.`
                 enqueueMessage(activeSessionId, queuedMessage)
               }}
               onApproveYolo={updatedPlan => {
-                if (!activeSessionId || !activeWorktreeId || !activeWorktreePath) return
+                if (
+                  !activeSessionId ||
+                  !activeWorktreeId ||
+                  !activeWorktreePath
+                )
+                  return
 
                 // Mark plan as approved if there's a pending plan message
                 if (pendingPlanMessage) {
-                  markPlanApprovedService(activeWorktreeId, activeWorktreePath, activeSessionId, pendingPlanMessage.id)
+                  markPlanApprovedService(
+                    activeWorktreeId,
+                    activeWorktreePath,
+                    activeSessionId,
+                    pendingPlanMessage.id
+                  )
                   // Optimistically update query cache
                   queryClient.setQueryData<Session>(
                     chatQueryKeys.session(activeSessionId),
@@ -2646,7 +3032,9 @@ Begin your investigation now.`
                           pendingPlanMessage.id,
                         ],
                         messages: old.messages.map(msg =>
-                          msg.id === pendingPlanMessage.id ? { ...msg, plan_approved: true } : msg
+                          msg.id === pendingPlanMessage.id
+                            ? { ...msg, plan_approved: true }
+                            : msg
                         ),
                       }
                     }
@@ -2659,11 +3047,12 @@ Begin your investigation now.`
                   : 'Approved - yolo'
 
                 // Queue instead of immediate execution
-                const { enqueueMessage, setExecutionMode } = useChatStore.getState()
+                const { enqueueMessage, setExecutionMode } =
+                  useChatStore.getState()
                 setExecutionMode(activeSessionId, 'yolo')
 
                 const queuedMessage: QueuedMessage = {
-                  id: crypto.randomUUID(),
+                  id: generateId(),
                   message,
                   pendingImages: [],
                   pendingFiles: [],
@@ -2703,11 +3092,21 @@ Begin your investigation now.`
                   : undefined
               }
               onApprove={updatedPlan => {
-                if (!activeSessionId || !activeWorktreeId || !activeWorktreePath) return
+                if (
+                  !activeSessionId ||
+                  !activeWorktreeId ||
+                  !activeWorktreePath
+                )
+                  return
 
                 // Mark plan as approved if there's a pending plan message
                 if (pendingPlanMessage) {
-                  markPlanApprovedService(activeWorktreeId, activeWorktreePath, activeSessionId, pendingPlanMessage.id)
+                  markPlanApprovedService(
+                    activeWorktreeId,
+                    activeWorktreePath,
+                    activeSessionId,
+                    pendingPlanMessage.id
+                  )
                   // Optimistically update query cache
                   queryClient.setQueryData<Session>(
                     chatQueryKeys.session(activeSessionId),
@@ -2720,7 +3119,9 @@ Begin your investigation now.`
                           pendingPlanMessage.id,
                         ],
                         messages: old.messages.map(msg =>
-                          msg.id === pendingPlanMessage.id ? { ...msg, plan_approved: true } : msg
+                          msg.id === pendingPlanMessage.id
+                            ? { ...msg, plan_approved: true }
+                            : msg
                         ),
                       }
                     }
@@ -2733,11 +3134,12 @@ Begin your investigation now.`
                   : 'Approved'
 
                 // Queue instead of immediate execution
-                const { enqueueMessage, setExecutionMode } = useChatStore.getState()
+                const { enqueueMessage, setExecutionMode } =
+                  useChatStore.getState()
                 setExecutionMode(activeSessionId, 'build')
 
                 const queuedMessage: QueuedMessage = {
-                  id: crypto.randomUUID(),
+                  id: generateId(),
                   message,
                   pendingImages: [],
                   pendingFiles: [],
@@ -2760,11 +3162,21 @@ Begin your investigation now.`
                 enqueueMessage(activeSessionId, queuedMessage)
               }}
               onApproveYolo={updatedPlan => {
-                if (!activeSessionId || !activeWorktreeId || !activeWorktreePath) return
+                if (
+                  !activeSessionId ||
+                  !activeWorktreeId ||
+                  !activeWorktreePath
+                )
+                  return
 
                 // Mark plan as approved if there's a pending plan message
                 if (pendingPlanMessage) {
-                  markPlanApprovedService(activeWorktreeId, activeWorktreePath, activeSessionId, pendingPlanMessage.id)
+                  markPlanApprovedService(
+                    activeWorktreeId,
+                    activeWorktreePath,
+                    activeSessionId,
+                    pendingPlanMessage.id
+                  )
                   // Optimistically update query cache
                   queryClient.setQueryData<Session>(
                     chatQueryKeys.session(activeSessionId),
@@ -2777,7 +3189,9 @@ Begin your investigation now.`
                           pendingPlanMessage.id,
                         ],
                         messages: old.messages.map(msg =>
-                          msg.id === pendingPlanMessage.id ? { ...msg, plan_approved: true } : msg
+                          msg.id === pendingPlanMessage.id
+                            ? { ...msg, plan_approved: true }
+                            : msg
                         ),
                       }
                     }
@@ -2790,11 +3204,12 @@ Begin your investigation now.`
                   : 'Approved - yolo'
 
                 // Queue instead of immediate execution
-                const { enqueueMessage, setExecutionMode } = useChatStore.getState()
+                const { enqueueMessage, setExecutionMode } =
+                  useChatStore.getState()
                 setExecutionMode(activeSessionId, 'yolo')
 
                 const queuedMessage: QueuedMessage = {
-                  id: crypto.randomUUID(),
+                  id: generateId(),
                   message,
                   pendingImages: [],
                   pendingFiles: [],

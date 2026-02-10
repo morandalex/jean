@@ -106,6 +106,9 @@ export function CanvasGrid({
     planDialogCard,
     closePlanDialog,
     recapDialogDigest,
+    isRecapDialogOpen,
+    isGeneratingRecap,
+    regenerateRecap,
     closeRecapDialog,
     handlePlanView,
     handleRecapView,
@@ -119,8 +122,23 @@ export function CanvasGrid({
   })
 
   // Keyboard navigation - disable when any modal/dialog is open
-  const isModalOpen = !!selectedSessionId || !!planDialogPath || !!planDialogContent || !!recapDialogDigest
-  console.log('[CanvasGrid] isModalOpen:', isModalOpen, 'selectedSessionId:', selectedSessionId, 'planDialogPath:', planDialogPath, 'planDialogContent:', !!planDialogContent, 'recapDialogDigest:', !!recapDialogDigest)
+  const isModalOpen =
+    !!selectedSessionId ||
+    !!planDialogPath ||
+    !!planDialogContent ||
+    isRecapDialogOpen
+  console.log(
+    '[CanvasGrid] isModalOpen:',
+    isModalOpen,
+    'selectedSessionId:',
+    selectedSessionId,
+    'planDialogPath:',
+    planDialogPath,
+    'planDialogContent:',
+    !!planDialogContent,
+    'isRecapDialogOpen:',
+    isRecapDialogOpen
+  )
   const { cardRefs } = useCanvasKeyboardNav({
     cards,
     selectedIndex,
@@ -246,14 +264,22 @@ export function CanvasGrid({
     onSelectedSessionIdChange,
   ])
 
-  console.log('[CanvasGrid] render - selectedIndex:', selectedIndex, 'cards.length:', cards.length)
+  console.log(
+    '[CanvasGrid] render - selectedIndex:',
+    selectedIndex,
+    'cards.length:',
+    cards.length
+  )
   if (cards.length > 0 && cards[0]) {
-    console.log('[CanvasGrid] render - cards[0].session.id:', cards[0].session.id)
+    console.log(
+      '[CanvasGrid] render - cards[0].session.id:',
+      cards[0].session.id
+    )
   }
 
   return (
     <>
-      <div className="flex flex-row flex-wrap gap-3">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3">
         {cards.map((card, index) => (
           <SessionCard
             key={card.session.id}
@@ -304,8 +330,10 @@ export function CanvasGrid({
       {/* Recap Dialog */}
       <RecapDialog
         digest={recapDialogDigest}
-        isOpen={!!recapDialogDigest}
+        isOpen={isRecapDialogOpen}
         onClose={closeRecapDialog}
+        isGenerating={isGeneratingRecap}
+        onRegenerate={regenerateRecap}
       />
 
       {/* Session Chat Modal */}

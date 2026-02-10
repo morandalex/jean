@@ -1,11 +1,14 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import {
+  CheckCircle,
   Loader2,
   GitBranch,
   Check,
   ChevronsUpDown,
   ImageIcon,
+  ShieldAlert,
   X,
+  XCircle,
 } from 'lucide-react'
 import { convertFileSrc } from '@/lib/transport'
 import {
@@ -32,6 +35,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { useProjectsStore } from '@/store/projects-store'
 import {
@@ -42,7 +46,49 @@ import {
   useSetProjectAvatar,
   useRemoveProjectAvatar,
 } from '@/services/projects'
-import { useMcpServers } from '@/services/mcp'
+import {
+  useMcpServers,
+  invalidateMcpServers,
+  getNewServersToAutoEnable,
+  useMcpHealthCheck,
+} from '@/services/mcp'
+import type { McpHealthStatus } from '@/types/chat'
+
+function ProjectMcpHealthIndicator({
+  status,
+  isChecking,
+}: {
+  status: McpHealthStatus | undefined
+  isChecking: boolean
+}) {
+  if (isChecking) {
+    return <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+  }
+  if (!status) return null
+
+  switch (status) {
+    case 'connected':
+      return (
+        <span title="Server is connected and ready">
+          <CheckCircle className="size-3.5 text-green-600 dark:text-green-400" />
+        </span>
+      )
+    case 'needsAuthentication':
+      return (
+        <span title="Run 'claude /mcp' in your terminal to authenticate">
+          <ShieldAlert className="size-3.5 text-amber-600 dark:text-amber-400" />
+        </span>
+      )
+    case 'couldNotConnect':
+      return (
+        <span title="Could not connect — check that the server is running">
+          <XCircle className="size-3.5 text-red-600 dark:text-red-400" />
+        </span>
+      )
+    default:
+      return null
+  }
+}
 
 export function ProjectSettingsDialog() {
   const {
@@ -70,10 +116,39 @@ export function ProjectSettingsDialog() {
     project?.path
   )
 
+  // Health check — triggered when dialog opens
+  const {
+    data: healthResult,
+    isFetching: isHealthChecking,
+    refetch: checkHealth,
+  } = useMcpHealthCheck()
+
+  // Re-read MCP config from disk and trigger health check when the dialog opens
+  useEffect(() => {
+    if (projectSettingsDialogOpen && project?.path) {
+      invalidateMcpServers(project.path)
+      checkHealth()
+    }
+  }, [projectSettingsDialogOpen, project?.path, checkHealth])
+
   // Use project's default_branch as the initial value, allow local overrides
   const [localBranch, setLocalBranch] = useState<string | null>(null)
   const [localMcpServers, setLocalMcpServers] = useState<string[] | null>(null)
+  const [localSystemPrompt, setLocalSystemPrompt] = useState<string | null>(
+    null
+  )
   const [branchPopoverOpen, setBranchPopoverOpen] = useState(false)
+
+  // Auto-enable newly discovered (non-disabled) servers for this project
+  useEffect(() => {
+    if (!projectSettingsDialogOpen || !mcpServers.length) return
+    const currentEnabled = project?.enabled_mcp_servers ?? []
+    const newServers = getNewServersToAutoEnable(mcpServers, currentEnabled)
+    if (newServers.length > 0) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Intentional: sync local state with newly discovered servers on dialog open
+      setLocalMcpServers([...currentEnabled, ...newServers])
+    }
+  }, [mcpServers, projectSettingsDialogOpen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Track image load errors - use avatar_path as key to reset error state when it changes
   const [imgErrorKey, setImgErrorKey] = useState<string | null>(null)
@@ -97,7 +172,10 @@ export function ProjectSettingsDialog() {
 
   // If user hasn't made a selection, use project's default
   const selectedBranch = localBranch ?? project?.default_branch ?? ''
-  const selectedMcpServers = localMcpServers ?? project?.enabled_mcp_servers ?? []
+  const selectedMcpServers =
+    localMcpServers ?? project?.enabled_mcp_servers ?? []
+  const selectedSystemPrompt =
+    localSystemPrompt ?? project?.custom_system_prompt ?? ''
 
   const setSelectedBranch = (branch: string) => {
     setLocalBranch(branch)
@@ -118,6 +196,7 @@ export function ProjectSettingsDialog() {
       projectId: projectSettingsProjectId,
       defaultBranch: selectedBranch,
       enabledMcpServers: localMcpServers ?? undefined,
+      customSystemPrompt: localSystemPrompt ?? undefined,
     })
 
     closeProjectSettings()
@@ -127,6 +206,7 @@ export function ProjectSettingsDialog() {
     if (!open) {
       setLocalBranch(null) // Reset local state when closing
       setLocalMcpServers(null)
+      setLocalSystemPrompt(null)
       closeProjectSettings()
     }
   }
@@ -140,12 +220,15 @@ export function ProjectSettingsDialog() {
     localMcpServers !== null &&
     JSON.stringify(localMcpServers.slice().sort()) !==
       JSON.stringify(projectMcpServers.slice().sort())
-  const hasChanges = branchChanged || mcpChanged
+  const systemPromptChanged =
+    localSystemPrompt !== null &&
+    localSystemPrompt !== (project?.custom_system_prompt ?? '')
+  const hasChanges = branchChanged || mcpChanged || systemPromptChanged
   const isPending = updateSettings.isPending
 
   return (
     <Dialog open={projectSettingsDialogOpen} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Project Settings</DialogTitle>
           <DialogDescription>
@@ -317,26 +400,61 @@ export function ProjectSettingsDialog() {
                 {mcpServers.map(server => (
                   <div
                     key={server.name}
-                    className="flex items-center gap-3 rounded-md border px-3 py-2"
+                    className={cn(
+                      'flex items-center gap-3 rounded-md border px-3 py-2',
+                      server.disabled && 'opacity-50'
+                    )}
                   >
                     <Checkbox
                       id={`proj-mcp-${server.name}`}
-                      checked={selectedMcpServers.includes(server.name)}
+                      checked={
+                        !server.disabled &&
+                        selectedMcpServers.includes(server.name)
+                      }
                       onCheckedChange={() => handleToggleMcpServer(server.name)}
+                      disabled={server.disabled}
                     />
                     <Label
                       htmlFor={`proj-mcp-${server.name}`}
-                      className="flex-1 cursor-pointer text-sm"
+                      className={cn(
+                        'flex-1 text-sm',
+                        server.disabled ? 'cursor-default' : 'cursor-pointer'
+                      )}
                     >
                       {server.name}
                     </Label>
+                    <ProjectMcpHealthIndicator
+                      status={healthResult?.statuses[server.name]}
+                      isChecking={isHealthChecking}
+                    />
                     <span className="text-xs text-muted-foreground">
-                      {server.scope}
+                      {server.disabled ? 'disabled' : server.scope}
                     </span>
                   </div>
                 ))}
               </div>
             )}
+          </div>
+
+          {/* Custom System Prompt Section */}
+          <div className="space-y-2">
+            <label
+              htmlFor="custom-system-prompt"
+              className="text-sm font-medium leading-none"
+            >
+              Custom System Prompt
+            </label>
+            <p className="text-xs text-muted-foreground">
+              Appended to every session&apos;s system prompt in this project
+            </p>
+            <Textarea
+              id="custom-system-prompt"
+              placeholder="e.g. Always use TypeScript strict mode. Prefer functional components..."
+              value={selectedSystemPrompt}
+              onChange={e => setLocalSystemPrompt(e.target.value)}
+              rows={4}
+              className="resize-y text-sm"
+            />
           </div>
         </div>
 

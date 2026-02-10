@@ -234,11 +234,15 @@
     box-sizing: border-box;
   }
 
+  html {
+    @apply bg-background;
+  }
+
   body {
     @apply text-foreground;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    min-height: 100vh;
+    min-height: 100dvh;
     min-width: 100vw;
     position: relative;
   }
@@ -340,4 +344,24 @@ kbd {
   font-family: var(--font-family-chat) !important;
   font-size: var(--chat-font-size) !important;
   line-height: var(--chat-line-height) !important;
+}
+
+/* Inside chat context (.font-mono), text sizes scale relative to chat font */
+.font-mono .text-xs {
+  font-size: calc(var(--chat-font-size) * 0.85) !important;
+}
+.font-mono .text-sm {
+  font-size: var(--chat-font-size) !important;
+}
+.font-mono .text-base {
+  font-size: var(--chat-font-size) !important;
+}
+.font-mono .text-lg {
+  font-size: calc(var(--chat-font-size) * 1.15) !important;
+}
+.font-mono .text-xl {
+  font-size: calc(var(--chat-font-size) * 1.25) !important;
+}
+.font-mono .text-2xl {
+  font-size: calc(var(--chat-font-size) * 1.5) !important;
 }

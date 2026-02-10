@@ -12,9 +12,11 @@ import {
   CircleDot,
   AlertCircle,
   Wand2,
+  Zap,
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { toast } from 'sonner'
-import { isGhAuthError } from '@/services/github'
+import { isGhAuthError, isNewIssue } from '@/services/github'
 import { useGhLogin } from '@/hooks/useGhLogin'
 import { GhAuthError } from '@/components/shared/GhAuthError'
 import {
@@ -61,12 +63,13 @@ interface Tab {
   id: TabId
   label: string
   key: string
+  icon: LucideIcon
 }
 
 const TABS: Tab[] = [
-  { id: 'quick', label: 'Quick Actions', key: 'Q' },
-  { id: 'issues', label: 'Issues', key: 'I' },
-  { id: 'prs', label: 'Pull Requests', key: 'P' },
+  { id: 'quick', label: 'Actions', key: 'Q', icon: Zap },
+  { id: 'issues', label: 'Issues', key: 'I', icon: CircleDot },
+  { id: 'prs', label: 'PRs', key: 'P', icon: GitPullRequest },
 ]
 
 export function NewWorktreeModal() {
@@ -107,12 +110,13 @@ export function NewWorktreeModal() {
   // GitHub issues query
   const issueState = includeClosed ? 'all' : 'open'
   const {
-    data: issues,
+    data: issueResult,
     isLoading: isLoadingIssues,
     isFetching: isRefetchingIssues,
     error: issuesError,
     refetch: refetchIssues,
   } = useGitHubIssues(selectedProject?.path ?? null, issueState)
+  const issues = issueResult?.issues
 
   // GitHub PRs query
   const prState = includeClosed ? 'all' : 'open'
@@ -157,6 +161,19 @@ export function NewWorktreeModal() {
   const createWorktree = useCreateWorktree()
   const createBaseSession = useCreateBaseSession()
 
+  // Apply store-provided default tab when modal opens (e.g. from NewIssuesBadge click)
+  useEffect(() => {
+    if (newWorktreeModalOpen) {
+      const { newWorktreeModalDefaultTab, setNewWorktreeModalDefaultTab } =
+        useUIStore.getState()
+      if (newWorktreeModalDefaultTab) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setActiveTab(newWorktreeModalDefaultTab)
+        setNewWorktreeModalDefaultTab(null)
+      }
+    }
+  }, [newWorktreeModalOpen])
+
   // Focus search input when switching to issues or prs tab
   useEffect(() => {
     if (
@@ -173,6 +190,7 @@ export function NewWorktreeModal() {
 
   // Reset selection when switching tabs
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setSelectedItemIndex(0)
     setSearchQuery('')
   }, [activeTab])
@@ -186,8 +204,13 @@ export function NewWorktreeModal() {
 
       if (open) {
         // Reset other state when modal opens
-        // Default to issues tab if a project is selected, otherwise quick actions
-        setActiveTab(selectedProjectId ? 'issues' : 'quick')
+        // Use store-provided default tab (e.g. from NewIssuesBadge click), fallback to issues/quick
+        const { newWorktreeModalDefaultTab, setNewWorktreeModalDefaultTab } =
+          useUIStore.getState()
+        setActiveTab(
+          newWorktreeModalDefaultTab ?? (selectedProjectId ? 'issues' : 'quick')
+        )
+        setNewWorktreeModalDefaultTab(null)
         setIncludeClosed(false)
 
         // Invalidate GitHub caches to fetch fresh data
@@ -530,17 +553,22 @@ export function NewWorktreeModal() {
         }
       }
 
-      // Quick actions shortcuts
+      // Quick actions shortcuts (skip when typing in an input)
       if (activeTab === 'quick') {
-        if (key === 'n') {
-          e.preventDefault()
-          handleCreateWorktree()
-          return
-        }
-        if (key === 'b') {
-          e.preventDefault()
-          handleBaseSession()
-          return
+        const tag = (e.target as HTMLElement)?.tagName
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          if (key === 'n') {
+            e.preventDefault()
+            e.nativeEvent.stopImmediatePropagation()
+            handleCreateWorktree()
+            return
+          }
+          if (key === 'b') {
+            e.preventDefault()
+            e.nativeEvent.stopImmediatePropagation()
+            handleBaseSession()
+            return
+          }
         }
       }
 
@@ -609,7 +637,7 @@ export function NewWorktreeModal() {
   return (
     <Dialog open={newWorktreeModalOpen} onOpenChange={handleOpenChange}>
       <DialogContent
-        className="!w-[90vw] !max-w-[90vw] !h-[85vh] !max-h-[85vh] p-0 flex flex-col overflow-hidden"
+        className="!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none sm:!w-[90vw] sm:!max-w-[90vw] sm:!h-[85vh] sm:!max-h-[85vh] sm:!rounded-lg p-0 flex flex-col overflow-hidden"
         onKeyDown={handleKeyDown}
       >
         <DialogHeader className="px-4 pt-4 pb-2">
@@ -626,6 +654,7 @@ export function NewWorktreeModal() {
               onClick={() => setActiveTab(tab.id)}
               className={cn(
                 'flex-1 px-4 py-2 text-sm font-medium transition-colors',
+                'flex items-center justify-center gap-1.5',
                 'hover:bg-accent focus:outline-none',
                 'border-b-2',
                 activeTab === tab.id
@@ -633,8 +662,9 @@ export function NewWorktreeModal() {
                   : 'border-transparent text-muted-foreground'
               )}
             >
-              {tab.label}
-              <kbd className="ml-2 text-xs text-muted-foreground bg-muted px-1 py-0.5 rounded">
+              <tab.icon className="h-4 w-4" />
+              <span className="text-xs sm:text-sm">{tab.label}</span>
+              <kbd className="hidden sm:inline ml-0.5 text-xs text-muted-foreground bg-muted px-1 py-0.5 rounded">
                 {getModifierSymbol()}+{tab.key}
               </kbd>
             </button>
@@ -719,14 +749,14 @@ function QuickActionsTab({
   isCreating,
 }: QuickActionsTabProps) {
   return (
-    <div className="flex items-center justify-center flex-1 p-10">
-      <div className="grid grid-cols-2 gap-6 w-full max-w-xl">
+    <div className="flex items-center justify-center flex-1 p-4 sm:p-10">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6 w-full max-w-xl">
         {/* Base Session button */}
         <button
           onClick={onBaseSession}
           disabled={isCreating}
           className={cn(
-            'relative flex flex-col items-center justify-center gap-4 aspect-square p-8 rounded-xl text-sm transition-colors',
+            'relative flex flex-col items-center justify-center gap-4 sm:aspect-square p-4 sm:p-8 rounded-xl text-sm transition-colors',
             'hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring',
             'border border-border'
           )}
@@ -740,7 +770,7 @@ function QuickActionsTab({
               Work directly on the project folder
             </span>
           </div>
-          <kbd className="absolute top-3 right-3 text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+          <kbd className="hidden sm:block absolute top-3 right-3 text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
             B
           </kbd>
         </button>
@@ -750,7 +780,7 @@ function QuickActionsTab({
           onClick={onCreateWorktree}
           disabled={isCreating}
           className={cn(
-            'relative flex flex-col items-center justify-center gap-4 aspect-square p-8 rounded-xl text-sm transition-colors',
+            'relative flex flex-col items-center justify-center gap-4 sm:aspect-square p-4 sm:p-8 rounded-xl text-sm transition-colors',
             'hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring',
             'border border-border'
           )}
@@ -766,7 +796,7 @@ function QuickActionsTab({
               Create an isolated branch for your task
             </span>
           </div>
-          <kbd className="absolute top-3 right-3 text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+          <kbd className="hidden sm:block absolute top-3 right-3 text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
             N
           </kbd>
         </button>
@@ -1123,7 +1153,7 @@ function IssueItem({
       data-item-index={index}
       onMouseEnter={onMouseEnter}
       className={cn(
-        'group w-full flex items-start gap-3 px-3 py-2 text-left transition-colors',
+        'group w-full flex items-start gap-3 px-3 py-2.5 sm:py-2 text-left transition-colors',
         'hover:bg-accent',
         isSelected && 'bg-accent',
         isCreating && 'opacity-50'
@@ -1147,6 +1177,11 @@ function IssueItem({
         <div className="flex items-center gap-2">
           <span className="text-xs text-muted-foreground">#{issue.number}</span>
           <span className="text-sm font-medium truncate">{issue.title}</span>
+          {isNewIssue(issue.created_at) && (
+            <span className="shrink-0 rounded-full bg-green-500/10 px-1.5 py-0.5 text-[10px] font-medium text-green-600 border border-green-500/20">
+              New
+            </span>
+          )}
         </div>
         {issue.labels.length > 0 && (
           <div className="flex flex-wrap gap-1 mt-1">
@@ -1181,7 +1216,7 @@ function IssueItem({
         title="Create worktree and investigate issue"
         className={cn(
           'opacity-50 hover:opacity-100 transition-opacity',
-          'p-1.5 rounded-md hover:bg-accent-foreground/10',
+          'p-2.5 sm:p-1.5 rounded-md hover:bg-accent-foreground/10',
           'focus:outline-none focus:opacity-100',
           'disabled:opacity-30 disabled:cursor-not-allowed'
         )}
@@ -1216,7 +1251,7 @@ function PRItem({
       data-item-index={index}
       onMouseEnter={onMouseEnter}
       className={cn(
-        'group w-full flex items-start gap-3 px-3 py-2 text-left transition-colors',
+        'group w-full flex items-start gap-3 px-3 py-2.5 sm:py-2 text-left transition-colors',
         'hover:bg-accent',
         isSelected && 'bg-accent',
         isCreating && 'opacity-50'
@@ -1288,7 +1323,7 @@ function PRItem({
         title="Create worktree and investigate PR"
         className={cn(
           'opacity-50 hover:opacity-100 transition-opacity',
-          'p-1.5 rounded-md hover:bg-accent-foreground/10',
+          'p-2.5 sm:p-1.5 rounded-md hover:bg-accent-foreground/10',
           'focus:outline-none focus:opacity-100',
           'disabled:opacity-30 disabled:cursor-not-allowed'
         )}

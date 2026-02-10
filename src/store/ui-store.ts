@@ -30,11 +30,11 @@ export interface PathConflictData {
     number: number
     title: string
     body?: string
-    comments: Array<{
+    comments: {
       author: { login: string }
       body: string
       createdAt: string
-    }>
+    }[]
   }
 }
 
@@ -48,11 +48,11 @@ export interface BranchConflictData {
     number: number
     title: string
     body?: string
-    comments: Array<{
+    comments: {
       author: { login: string }
       body: string
       createdAt: string
-    }>
+    }[]
   }
   /** PR context to pass when creating a new worktree */
   prContext?: {
@@ -61,17 +61,17 @@ export interface BranchConflictData {
     body?: string
     headRefName: string
     baseRefName: string
-    comments: Array<{
+    comments: {
       author: { login: string }
       body: string
       createdAt: string
-    }>
-    reviews: Array<{
+    }[]
+    reviews: {
       author: { login: string }
       body: string
       state: string
       submittedAt: string
-    }>
+    }[]
     diff?: string
   }
 }
@@ -89,7 +89,11 @@ interface UIState {
   openInModalOpen: boolean
   magicModalOpen: boolean
   newWorktreeModalOpen: boolean
+  newWorktreeModalDefaultTab: 'quick' | 'issues' | 'prs' | null
   checkoutPRModalOpen: boolean
+  workflowRunsModalOpen: boolean
+  workflowRunsModalProjectPath: string | null
+  workflowRunsModalBranch: string | null
   cliUpdateModalOpen: boolean
   cliUpdateModalType: CliUpdateModalType
   cliLoginModalOpen: boolean
@@ -115,6 +119,8 @@ interface UIState {
   planDialogOpen: boolean
   /** Whether the feature tour dialog is open */
   featureTourOpen: boolean
+  /** Whether UI state has been restored from persisted storage */
+  uiStateInitialized: boolean
 
   toggleLeftSidebar: () => void
   setLeftSidebarVisible: (visible: boolean) => void
@@ -132,7 +138,15 @@ interface UIState {
   setOpenInModalOpen: (open: boolean) => void
   setMagicModalOpen: (open: boolean) => void
   setNewWorktreeModalOpen: (open: boolean) => void
+  setNewWorktreeModalDefaultTab: (
+    tab: 'quick' | 'issues' | 'prs' | null
+  ) => void
   setCheckoutPRModalOpen: (open: boolean) => void
+  setWorkflowRunsModalOpen: (
+    open: boolean,
+    projectPath?: string | null,
+    branch?: string | null
+  ) => void
   openCliUpdateModal: (type: 'claude' | 'gh') => void
   closeCliUpdateModal: () => void
   openCliLoginModal: (type: 'claude' | 'gh', command: string) => void
@@ -152,6 +166,7 @@ interface UIState {
   setSessionChatModalOpen: (open: boolean, worktreeId?: string | null) => void
   setPlanDialogOpen: (open: boolean) => void
   setFeatureTourOpen: (open: boolean) => void
+  setUIStateInitialized: (initialized: boolean) => void
 }
 
 export const useUIStore = create<UIState>()(
@@ -169,7 +184,11 @@ export const useUIStore = create<UIState>()(
       openInModalOpen: false,
       magicModalOpen: false,
       newWorktreeModalOpen: false,
+      newWorktreeModalDefaultTab: null,
       checkoutPRModalOpen: false,
+      workflowRunsModalOpen: false,
+      workflowRunsModalProjectPath: null,
+      workflowRunsModalBranch: null,
       cliUpdateModalOpen: false,
       cliUpdateModalType: null,
       cliLoginModalOpen: false,
@@ -185,6 +204,7 @@ export const useUIStore = create<UIState>()(
       sessionChatModalWorktreeId: null,
       planDialogOpen: false,
       featureTourOpen: false,
+      uiStateInitialized: false,
 
       toggleLeftSidebar: () =>
         set(
@@ -265,13 +285,34 @@ export const useUIStore = create<UIState>()(
 
       setNewWorktreeModalOpen: open =>
         set(
-          { newWorktreeModalOpen: open },
+          {
+            newWorktreeModalOpen: open,
+            ...(open ? {} : { newWorktreeModalDefaultTab: null }),
+          },
           undefined,
           'setNewWorktreeModalOpen'
         ),
 
+      setNewWorktreeModalDefaultTab: tab =>
+        set(
+          { newWorktreeModalDefaultTab: tab },
+          undefined,
+          'setNewWorktreeModalDefaultTab'
+        ),
+
       setCheckoutPRModalOpen: open =>
         set({ checkoutPRModalOpen: open }, undefined, 'setCheckoutPRModalOpen'),
+
+      setWorkflowRunsModalOpen: (open, projectPath, branch) =>
+        set(
+          {
+            workflowRunsModalOpen: open,
+            workflowRunsModalProjectPath: open ? (projectPath ?? null) : null,
+            workflowRunsModalBranch: open ? (branch ?? null) : null,
+          },
+          undefined,
+          'setWorkflowRunsModalOpen'
+        ),
 
       openCliUpdateModal: type =>
         set(
@@ -441,6 +482,9 @@ export const useUIStore = create<UIState>()(
 
       setFeatureTourOpen: open =>
         set({ featureTourOpen: open }, undefined, 'setFeatureTourOpen'),
+
+      setUIStateInitialized: initialized =>
+        set({ uiStateInitialized: initialized }, undefined, 'setUIStateInitialized'),
     }),
     {
       name: 'ui-store',

@@ -181,12 +181,13 @@ export function LoadContextModal({
   // GitHub issues query
   const issueState = includeClosed ? 'all' : 'open'
   const {
-    data: issues,
+    data: issueResult,
     isLoading: isLoadingIssues,
     isFetching: isRefetchingIssues,
     error: issuesError,
     refetch: refetchIssues,
   } = useGitHubIssues(worktreePath, issueState)
+  const issues = issueResult?.issues
 
   // GitHub PRs query
   const prState = includeClosed ? 'all' : 'open'
@@ -251,7 +252,7 @@ export function LoadContextModal({
     const attachedSlugs = new Set(attachedSavedContexts?.map(c => c.slug) ?? [])
 
     // Filter out already-attached contexts
-    let filtered = contextsData.contexts.filter(
+    const filtered = contextsData.contexts.filter(
       ctx => !attachedSlugs.has(ctx.slug)
     )
 
@@ -415,7 +416,7 @@ export function LoadContextModal({
 
   // Handle loading/refreshing an issue
   const handleLoadIssue = useCallback(
-    async (issueNumber: number, isRefresh: boolean = false) => {
+    async (issueNumber: number, isRefresh = false) => {
       if (!worktreeId || !worktreePath) {
         toast.error('No active worktree')
         return
@@ -457,7 +458,7 @@ export function LoadContextModal({
 
   // Handle loading/refreshing a PR
   const handleLoadPR = useCallback(
-    async (prNumber: number, isRefresh: boolean = false) => {
+    async (prNumber: number, isRefresh = false) => {
       if (!worktreeId || !worktreePath) {
         toast.error('No active worktree')
         return
@@ -941,7 +942,7 @@ export function LoadContextModal({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="overflow-hidden p-0 !max-w-[calc(100vw-4rem)] !w-[calc(100vw-4rem)] !h-[calc(100vh-4rem)] font-sans rounded-xl flex flex-col"
+        className="overflow-hidden p-0 !w-screen !h-dvh !max-w-screen !max-h-none !rounded-none sm:!w-[calc(100vw-4rem)] sm:!max-w-[calc(100vw-4rem)] sm:!h-[calc(100vh-4rem)] sm:!rounded-xl font-sans flex flex-col"
         onKeyDown={handleKeyDown}
       >
         <DialogHeader className="px-4 pt-4 pb-2">
@@ -1077,7 +1078,7 @@ export function LoadContextModal({
         {/* Context viewer modal */}
         {viewingContext && (
           <Dialog open={true} onOpenChange={() => setViewingContext(null)}>
-            <DialogContent className="!max-w-[calc(100vw-8rem)] !w-[calc(100vw-8rem)] !h-[calc(100vh-8rem)] flex flex-col">
+            <DialogContent className="!w-screen !h-dvh !max-w-screen !max-h-none !rounded-none sm:!w-[calc(100vw-8rem)] sm:!max-w-[calc(100vw-8rem)] sm:!h-[calc(100vh-8rem)] sm:!rounded-lg flex flex-col">
               <DialogHeader>
                 <DialogTitle className="flex items-center gap-2">
                   {viewingContext.type === 'issue' && (
@@ -1706,6 +1707,7 @@ function ContextsTab({
                       setSelectedIndex={setSelectedIndex}
                     />
                   )
+                  // eslint-disable-next-line react-hooks/immutability
                   sessionStartIndex += entry.sessions.length
                   return entryElement
                 })}

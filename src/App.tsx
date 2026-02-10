@@ -24,6 +24,7 @@ import { useUIStore } from './store/ui-store'
 import type { AppPreferences } from './types/preferences'
 import { useChatStore } from './store/chat-store'
 import { useFontSettings } from './hooks/use-font-settings'
+import { useZoom } from './hooks/use-zoom'
 import { useImmediateSessionStateSave } from './hooks/useImmediateSessionStateSave'
 import { useCliVersionCheck } from './hooks/useCliVersionCheck'
 import { useQueueProcessor } from './hooks/useQueueProcessor'
@@ -141,7 +142,7 @@ function App() {
         // Get worktree paths from worktreesByProject
         if (data.worktreesByProject) {
           for (const worktrees of Object.values(data.worktreesByProject)) {
-            for (const wt of worktrees as Array<{ id: string; path: string }>) {
+            for (const wt of worktrees as { id: string; path: string }[]) {
               if (wt.id && wt.path) {
                 worktreePaths[wt.id] = wt.path
               }
@@ -220,6 +221,9 @@ function App() {
 
   // Apply font settings from preferences
   useFontSettings()
+
+  // Apply zoom level from preferences + keyboard shortcuts
+  useZoom()
 
   // Save reviewing/waiting state immediately (no debounce) to ensure persistence on reload
   useImmediateSessionStateSave()
@@ -348,7 +352,9 @@ function App() {
       // Best-effort sync cleanup for refresh scenarios
       // Note: async operations may not complete, but Rust-side RunEvent::Exit
       // will handle proper cleanup on app quit
-      invoke('kill_all_terminals').catch(() => {})
+      invoke('kill_all_terminals').catch(() => {
+        /* noop */
+      })
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
@@ -472,11 +478,19 @@ function App() {
                 await relaunch()
               }
             } catch (updateError) {
-              logger.error(`Update installation failed: ${String(updateError)}`)
-              await message(
-                `Update failed: There was a problem with the automatic download.\n\n${String(updateError)}`,
-                { title: 'Update Failed', kind: 'error' }
-              )
+              const errorStr = String(updateError)
+              logger.error(`Update installation failed: ${errorStr}`)
+              if (errorStr.includes('invalid updater binary format')) {
+                await message(
+                  `A new version (${update.version}) is available, but auto-update is not supported for this installation type.\n\nPlease update manually from the GitHub releases page or your package manager.`,
+                  { title: 'Update Available', kind: 'info' }
+                )
+              } else {
+                await message(
+                  `Update failed: There was a problem with the automatic download.\n\n${errorStr}`,
+                  { title: 'Update Failed', kind: 'error' }
+                )
+              }
             }
           }
         }

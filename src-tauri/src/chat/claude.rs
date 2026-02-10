@@ -7,6 +7,7 @@ use crate::http_server::EmitExt;
 use crate::projects::github_issues::{
     get_github_contexts_dir, get_worktree_issue_refs, get_worktree_pr_refs,
 };
+use crate::projects::storage::load_projects_data;
 
 // =============================================================================
 // Claude CLI execution
@@ -155,6 +156,7 @@ fn build_claude_args(
     parallel_execution_prompt_enabled: bool,
     ai_language: Option<&str>,
     mcp_config: Option<&str>,
+    chrome_enabled: bool,
     custom_api_env_vars: Option<&[(String, String)]>,
 ) -> (Vec<String>, Vec<(String, String)>) {
     let mut args = Vec::new();
@@ -284,7 +286,23 @@ fn build_claude_args(
         if !config.is_empty() {
             args.push("--mcp-config".to_string());
             args.push(config.to_string());
+
+            // Auto-allow all tools from configured MCP servers
+            // Pattern "mcp__<name>" matches all tools from that server
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(config) {
+                if let Some(servers) = parsed.get("mcpServers").and_then(|v| v.as_object()) {
+                    for server_name in servers.keys() {
+                        args.push("--allowedTools".to_string());
+                        args.push(format!("mcp__{server_name}"));
+                    }
+                }
+            }
         }
+    }
+
+    // Chrome browser integration (beta)
+    if chrome_enabled {
+        args.push("--chrome".to_string());
     }
 
     // Build combined system prompt parts
@@ -306,6 +324,20 @@ fn build_claude_args(
              In build/execute mode, use sub-agents in parallel for faster implementation."
                 .to_string(),
         );
+    }
+
+    // Per-project custom system prompt
+    if let Ok(data) = load_projects_data(app) {
+        if let Some(worktree) = data.find_worktree(worktree_id) {
+            if let Some(project) = data.find_project(&worktree.project_id) {
+                if let Some(prompt) = &project.custom_system_prompt {
+                    let prompt = prompt.trim();
+                    if !prompt.is_empty() {
+                        system_prompt_parts.push(prompt.to_string());
+                    }
+                }
+            }
+        }
     }
 
     // Embedded gh CLI path - tell Claude to use the app's bundled binary
@@ -548,6 +580,7 @@ pub fn execute_claude_detached(
     parallel_execution_prompt_enabled: bool,
     ai_language: Option<&str>,
     mcp_config: Option<&str>,
+    chrome_enabled: bool,
     custom_api_env_vars: Option<&[(String, String)]>,
 ) -> Result<(u32, ClaudeResponse), String> {
     use super::detached::spawn_detached_claude;
@@ -600,6 +633,7 @@ pub fn execute_claude_detached(
         parallel_execution_prompt_enabled,
         ai_language,
         mcp_config,
+        chrome_enabled,
         custom_api_env_vars,
     );
 

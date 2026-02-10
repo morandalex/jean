@@ -13,6 +13,7 @@ import { FeatureTourDialog } from '@/components/onboarding/FeatureTourDialog'
 import { CliUpdateModal } from '@/components/layout/CliUpdateModal'
 import { CliLoginModal } from '@/components/preferences/CliLoginModal'
 import { OpenInModal } from '@/components/open-in/OpenInModal'
+import { WorkflowRunsModal } from '@/components/shared/WorkflowRunsModal'
 import { MagicModal } from '@/components/magic/MagicModal'
 import { CheckoutPRModal } from '@/components/magic/CheckoutPRModal'
 import { NewWorktreeModal } from '@/components/worktree/NewWorktreeModal'
@@ -82,6 +83,7 @@ export function MainWindow() {
   )
 
   // Find active session name
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization
   const activeSessionName = useMemo(() => {
     if (!sessionsData?.sessions || !activeSessionId) return undefined
     return sessionsData.sessions.find(s => s.id === activeSessionId)?.name
@@ -218,7 +220,7 @@ export function MainWindow() {
 
   return (
     <div
-      className={`flex h-screen w-full flex-col overflow-hidden bg-background ${isNativeApp() ? 'rounded-xl' : ''}`}
+      className={`flex h-dvh w-full flex-col overflow-hidden bg-background ${isNativeApp() ? 'rounded-xl' : ''}`}
     >
       {/* Dev Mode Banner */}
       <DevModeBanner />
@@ -268,6 +270,7 @@ export function MainWindow() {
       <CliUpdateModal />
       <CliLoginModal />
       <OpenInModal />
+      <WorkflowRunsModal />
       <MagicModal />
       <CheckoutPRModal />
       <NewWorktreeModal />

@@ -4,11 +4,13 @@ import { logger } from '@/lib/logger'
 import type {
   GitHubIssue,
   GitHubIssueDetail,
+  GitHubIssueListResult,
   GitHubPullRequest,
   GitHubPullRequestDetail,
   LoadedIssueContext,
   LoadedPullRequestContext,
   AttachedSavedContext,
+  WorkflowRunsResult,
 } from '@/types/github'
 import { isTauri } from './projects'
 
@@ -62,6 +64,8 @@ export const githubQueryKeys = {
     [...githubQueryKeys.all, 'issue-search', projectPath, query] as const,
   prSearch: (projectPath: string, query: string) =>
     [...githubQueryKeys.all, 'pr-search', projectPath, query] as const,
+  workflowRuns: (projectPath: string, branch?: string) =>
+    [...githubQueryKeys.all, 'workflow-runs', projectPath, branch ?? ''] as const,
 }
 
 /**
@@ -72,30 +76,31 @@ export const githubQueryKeys = {
  */
 export function useGitHubIssues(
   projectPath: string | null,
-  state: 'open' | 'closed' | 'all' = 'open'
+  state: 'open' | 'closed' | 'all' = 'open',
+  options?: { enabled?: boolean; staleTime?: number }
 ) {
   return useQuery({
     queryKey: githubQueryKeys.issues(projectPath ?? '', state),
-    queryFn: async (): Promise<GitHubIssue[]> => {
+    queryFn: async (): Promise<GitHubIssueListResult> => {
       if (!isTauri() || !projectPath) {
-        return []
+        return { issues: [], totalCount: 0 }
       }
 
       try {
         logger.debug('Fetching GitHub issues', { projectPath, state })
-        const issues = await invoke<GitHubIssue[]>('list_github_issues', {
+        const result = await invoke<GitHubIssueListResult>('list_github_issues', {
           projectPath,
           state,
         })
-        logger.info('GitHub issues loaded', { count: issues.length })
-        return issues
+        logger.info('GitHub issues loaded', { count: result.issues.length, totalCount: result.totalCount })
+        return result
       } catch (error) {
         logger.error('Failed to load GitHub issues', { error, projectPath })
         throw error
       }
     },
-    enabled: !!projectPath,
-    staleTime: 1000 * 60 * 2, // 2 minutes - issues can change more frequently
+    enabled: (options?.enabled ?? true) && !!projectPath,
+    staleTime: options?.staleTime ?? 1000 * 60 * 2, // default 2 minutes
     gcTime: 1000 * 60 * 10, // 10 minutes
     retry: 1, // Only retry once for API errors
   })
@@ -145,6 +150,19 @@ export function useGitHubIssue(
     staleTime: 1000 * 60 * 5, // 5 minutes
     gcTime: 1000 * 60 * 15, // 15 minutes
   })
+}
+
+const NEW_ISSUE_CUTOFF_MS = 24 * 60 * 60 * 1000
+
+/** Check if an issue was created within the last 24 hours */
+export function isNewIssue(createdAt: string): boolean {
+  return Date.now() - new Date(createdAt).getTime() < NEW_ISSUE_CUTOFF_MS
+}
+
+/** Count issues created within the last 24 hours */
+export function countNewIssues(issues: GitHubIssue[]): number {
+  const cutoff = Date.now() - NEW_ISSUE_CUTOFF_MS
+  return issues.filter(i => new Date(i.created_at).getTime() > cutoff).length
 }
 
 /**
@@ -287,7 +305,7 @@ export async function removeIssueContext(
   issueNumber: number,
   projectPath: string
 ): Promise<void> {
-  return invoke<void>('remove_issue_context', {
+  return invoke('remove_issue_context', {
     worktreeId,
     issueNumber,
     projectPath,
@@ -306,7 +324,8 @@ export async function removeIssueContext(
  */
 export function useGitHubPRs(
   projectPath: string | null,
-  state: 'open' | 'closed' | 'merged' | 'all' = 'open'
+  state: 'open' | 'closed' | 'merged' | 'all' = 'open',
+  options?: { enabled?: boolean; staleTime?: number }
 ) {
   return useQuery({
     queryKey: githubQueryKeys.prs(projectPath ?? '', state),
@@ -328,8 +347,8 @@ export function useGitHubPRs(
         throw error
       }
     },
-    enabled: !!projectPath,
-    staleTime: 1000 * 60 * 2, // 2 minutes - PRs can change more frequently
+    enabled: (options?.enabled ?? true) && !!projectPath,
+    staleTime: options?.staleTime ?? 1000 * 60 * 2, // default 2 minutes
     gcTime: 1000 * 60 * 10, // 10 minutes
     retry: 1, // Only retry once for API errors
   })
@@ -432,7 +451,7 @@ export async function removePRContext(
   prNumber: number,
   projectPath: string
 ): Promise<void> {
-  return invoke<void>('remove_pr_context', {
+  return invoke('remove_pr_context', {
     worktreeId,
     prNumber,
     projectPath,
@@ -571,6 +590,51 @@ export function mergeWithSearchResults<T extends { number: number }>(
 }
 
 // =============================================================================
+// GitHub Actions Workflow Runs
+// =============================================================================
+
+/**
+ * Hook to list GitHub Actions workflow runs for a project
+ *
+ * @param projectPath - Path to the git repository
+ * @param branch - Optional branch name to filter runs (for PR/worktree-specific views)
+ */
+export function useWorkflowRuns(
+  projectPath: string | null,
+  branch?: string,
+  options?: { enabled?: boolean; staleTime?: number }
+) {
+  return useQuery({
+    queryKey: githubQueryKeys.workflowRuns(projectPath ?? '', branch),
+    queryFn: async (): Promise<WorkflowRunsResult> => {
+      if (!isTauri() || !projectPath) {
+        return { runs: [], failedCount: 0 }
+      }
+
+      try {
+        logger.debug('Fetching workflow runs', { projectPath, branch })
+        const result = await invoke<WorkflowRunsResult>('list_workflow_runs', {
+          projectPath,
+          branch: branch ?? null,
+        })
+        logger.info('Workflow runs loaded', {
+          count: result.runs.length,
+          failedCount: result.failedCount,
+        })
+        return result
+      } catch (error) {
+        logger.error('Failed to load workflow runs', { error, projectPath })
+        throw error
+      }
+    },
+    enabled: (options?.enabled ?? true) && !!projectPath,
+    staleTime: options?.staleTime ?? 1000 * 60 * 3, // 3 minutes
+    gcTime: 1000 * 60 * 10, // 10 minutes
+    retry: 1,
+  })
+}
+
+// =============================================================================
 // Attached Saved Context Hooks and Functions
 // =============================================================================
 
@@ -635,7 +699,7 @@ export async function removeSavedContext(
   worktreeId: string,
   slug: string
 ): Promise<void> {
-  return invoke<void>('remove_saved_context', {
+  return invoke('remove_saved_context', {
     worktreeId,
     slug,
   })
